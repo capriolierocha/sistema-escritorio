@@ -1,0 +1,1284 @@
+var ID_PLANILHA = "1P3hB8jUmhodR5B1gypiT3qKSOabeKH-QxSrcpdy1XbY";
+
+function doGet() {
+  return HtmlService.createTemplateFromFile("index").evaluate()
+    .setTitle("Caprioli e Rocha Advogados")
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+}
+
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu("Escritório").addItem("Abrir Sistema", "abrirPainel").addToUi();
+}
+
+function abrirPainel() {
+  var html = HtmlService.createTemplateFromFile("index").evaluate()
+    .setTitle("Caprioli e Rocha Advogados")
+    .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+  SpreadsheetApp.getUi().showModalDialog(html, "Sistema de Automação");
+}
+
+// --- SALVAR FINANCEIRO ---
+function salvarFinanceiro(dados) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("FINANCEIRO");
+    var dadosFin = aba.getDataRange().getValues();
+    var hoje = new Date();
+    var dataAutomatica = hoje.getFullYear() + "-" + 
+                         String(hoje.getMonth() + 1).padStart(2, '0') + "-" + 
+                         String(hoje.getDate()).padStart(2, '0');
+    var maxId = 0;
+    if (dadosFin.length > 1) {
+      var ids = dadosFin.slice(1).map(function(r) { return Number(r[0]); }).filter(function(id) { return !isNaN(id); });
+      if (ids.length > 0) maxId = Math.max.apply(null, ids);
+    }
+    var proximoId = maxId >= 3604 ? maxId + 1 : 3605;
+
+    var valorTotal = Number(dados.valor);
+    if (isNaN(valorTotal)) valorTotal = 0;
+
+    // === MÁGICA DA TRANSFERÊNCIA ===
+    if (dados.tipo === "Transferencia") {
+      aba.appendRow([
+        proximoId, dataAutomatica, "Transferência Saída", "Para conta: " + dados.contaDestino,
+        "Transferência", dados.descricao, valorTotal, "", "Baixado", dados.vencimento, dados.vencimento, dados.contaOrigem
+      ]);
+      aba.appendRow([
+        proximoId + 1, dataAutomatica, "Transferência Entrada", "Da conta: " + dados.contaOrigem,
+        "Transferência", dados.descricao, valorTotal, "", "Baixado", dados.vencimento, dados.vencimento, dados.contaDestino
+      ]);
+
+    // === MÁGICA DO PARCELAMENTO AUTOMÁTICO (Divide o valor) ===
+    } else if (dados.parcelas && dados.parcelas > 1) {
+      var qtd = parseInt(dados.parcelas);
+      var valorParcela = (valorTotal / qtd).toFixed(2); 
+      var valorParcelaNum = Number(valorParcela);
+
+      var partesData = dados.vencimento.split('-');
+      var anoBase = parseInt(partesData[0]);
+      var mesBase = parseInt(partesData[1]) - 1; 
+      var diaBase = parseInt(partesData[2]);
+
+      for (var i = 0; i < qtd; i++) {
+        var dataVencParcela = new Date(anoBase, mesBase + i, diaBase);
+        
+        if (dataVencParcela.getDate() !== diaBase) {
+          dataVencParcela.setDate(0); 
+        }
+
+        var vencimentoFormatado = dataVencParcela.getFullYear() + "-" + 
+                                  String(dataVencParcela.getMonth() + 1).padStart(2, '0') + "-" + 
+                                  String(dataVencParcela.getDate()).padStart(2, '0');
+
+        var descricaoComParcela = dados.descricao + " (" + (i + 1) + "/" + qtd + ")";
+        
+        aba.appendRow([
+          proximoId + i,       
+          dataAutomatica,
+          dados.tipo,
+          dados.clienteFornecedor,
+          dados.categoria,
+          descricaoComParcela, 
+          valorParcelaNum,     
+          dados.processo,
+          dados.status, 
+          vencimentoFormatado, 
+          "", 
+          ""  
+        ]);
+      }
+      
+    // === MÁGICA DA RECORRÊNCIA (Repete o mesmo valor) ===
+    } else if (dados.recorrencia && dados.recorrencia > 1) {
+      var qtd = parseInt(dados.recorrencia);
+      var valorRepetidoNum = Number(valorTotal); 
+
+      var partesData = dados.vencimento.split('-');
+      var anoBase = parseInt(partesData[0]);
+      var mesBase = parseInt(partesData[1]) - 1; 
+      var diaBase = parseInt(partesData[2]);
+
+      for (var i = 0; i < qtd; i++) {
+        var dataVencParcela = new Date(anoBase, mesBase + i, diaBase);
+        
+        if (dataVencParcela.getDate() !== diaBase) {
+          dataVencParcela.setDate(0); 
+        }
+
+        var vencimentoFormatado = dataVencParcela.getFullYear() + "-" + 
+                                  String(dataVencParcela.getMonth() + 1).padStart(2, '0') + "-" + 
+                                  String(dataVencParcela.getDate()).padStart(2, '0');
+
+        var descricaoComRecorrencia = dados.descricao + " (Recorrência " + (i + 1) + "/" + qtd + ")";
+        
+        aba.appendRow([
+          proximoId + i,       
+          dataAutomatica,
+          dados.tipo,
+          dados.clienteFornecedor,
+          dados.categoria,
+          descricaoComRecorrencia, 
+          valorRepetidoNum,    
+          dados.processo,
+          dados.status, 
+          vencimentoFormatado, 
+          "",    
+          ""                   
+        ]);
+      }
+
+    // === LANÇAMENTO NORMAL (À Vista / Único) ===
+    } else {
+      aba.appendRow([
+        proximoId,
+        dataAutomatica,
+        dados.tipo,
+        dados.clienteFornecedor,
+        dados.categoria,
+        dados.descricao,
+        valorTotal,
+        dados.processo,
+        dados.status, 
+        dados.vencimento,
+        "", 
+        "" 
+      ]);
+    }
+    
+    // ====================================================================
+    // === NOVA MÁGICA: CRIAÇÃO DO REEMBOLSO DE CUSTAS AUTOMÁTICO ===
+    // ====================================================================
+    if (dados.tipo === "Despesa" && dados.categoria === "Custas") {
+       
+       // Cria uma cópia exata do lançamento original que a tela enviou
+       var dadosReceita = JSON.parse(JSON.stringify(dados)); 
+       
+       // Altera os dados para se transformar na Receita
+       dadosReceita.tipo = "Receita";
+       dadosReceita.categoria = "Reembolso de custas";
+       
+       // Opcional: Coloca a palavra "Reembolso: " antes da sua descrição para facilitar a identificação visual
+       dadosReceita.descricao = "Reembolso: " + dados.descricao; 
+
+       // A "Recursão": Chama a própria função salvarFinanceiro para registrar a Receita!
+       // Ela calculará um novo ID correto e aplicará as regras (inclusive parcelamento/recorrência)
+       salvarFinanceiro(dadosReceita); 
+    }
+
+    return { sucesso: true };
+  } catch (e) {
+    return { sucesso: false, erro: e.message };
+  }
+}
+
+// --- CONTA CORRENTE: BUSCAR DADOS (CORRIGIDO) ---
+function getFinanceiroData() {
+  try {
+    var ss = SpreadsheetApp.openById(ID_PLANILHA);
+    var aba = ss.getSheetByName("FINANCEIRO");
+    if (!aba) return [];
+    
+    var dados = aba.getDataRange().getValues();
+    if (dados.length <= 1) return [];
+    
+    var resultado = [];
+    for (var i = 1; i < dados.length; i++) {
+      var r = dados[i];
+      // Pula se a linha estiver vazia (sem ID e sem Data)
+      if (!r[0] && !r[1]) continue; 
+
+      resultado.push({
+        id: String(r[0] || ""),
+        data: r[1] instanceof Date ? r[1].toISOString() : String(r[1] || ""),
+        tipo: String(r[2] || ""),
+        clienteFornecedor: String(r[3] || ""),
+        categoria: String(r[4] || ""),
+        descricao: String(r[5] || ""),
+        valor: r[6], // Mantém original para o JS tratar
+        processo: String(r[7] || ""),
+        status: String(r[8] || ""),
+        vencimento: r[9] instanceof Date ? r[9].toISOString() : String(r[9] || ""),
+        dataBaixa: r[10] instanceof Date ? r[10].toISOString() : String(r[10] || ""),
+        conta: String(r[11] || "")
+      });
+    }
+    return resultado;
+  } catch (e) {
+    throw new Error("Erro ao buscar dados: " + e.message);
+  }
+}
+
+// --- CONTA CORRENTE: REALIZAR BAIXA ---
+function baixarLancamento(id, dataBaixa, contaBaixa, valorEfetivo) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("FINANCEIRO");
+    var dados = aba.getDataRange().getValues();
+    
+    for (var i = 1; i < dados.length; i++) {
+      if (String(dados[i][0]) === String(id)) {
+        var linhaPlanilha = i + 1;
+        
+        // 1. Altera o Status (Coluna 9) para "Baixado"
+        aba.getRange(linhaPlanilha, 9).setValue("Baixado");
+        
+        // 2. Insere a data vinda do modal (Coluna 11)
+        // Cria um objeto Date seguro para evitar erro de fuso horário no Sheets
+        var dt = new Date(dataBaixa + "T00:00:00");
+        aba.getRange(linhaPlanilha, 11).setValue(dt);
+        
+        // 3. Insere a conta bancária escolhida (Coluna 12)
+        aba.getRange(linhaPlanilha, 12).setValue(contaBaixa);
+        
+        // === 4. NOVO ESCUDO: ATUALIZA O VALOR EFETIVO (Coluna 7) ===
+        // Só tenta alterar o valor se ele realmente foi enviado e for um número válido
+        if (valorEfetivo !== undefined && valorEfetivo !== null && valorEfetivo !== "") {
+          var valorConvertido = parseFloat(valorEfetivo);
+          if (!isNaN(valorConvertido)) {
+            aba.getRange(linhaPlanilha, 7).setValue(valorConvertido);
+          }
+        }
+        
+        return { sucesso: true };
+      }
+    }
+    return { sucesso: false, erro: "Lançamento não encontrado." };
+  } catch (e) {
+    return { sucesso: false, erro: e.toString() };
+  }
+}
+
+// --- BUSCA DE DADOS ---
+function getPessoas() {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
+  return aba.getDataRange().getValues().slice(1).map(r => r[1]).filter(n => n);
+}
+
+function getProcessos() {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PROCESSOS");
+  var dados = aba.getDataRange().getValues();
+  return dados.slice(1).map(r => ({
+    id: r[0], 
+    numero: String(r[1] || ""),
+    tribunal: String(r[2] || ""),
+    comarca: String(r[3] || ""),
+    numeroVara: String(r[4] || ""),
+    vara: String(r[5] || ""), 	
+    area: String(r[6] || ""),
+    tipoAcao: String(r[7] || ""),
+    assunto: String(r[8] || ""),
+    cliente: String(r[9] || ""),
+    parteContraria: String(r[10] || ""),
+    advogado: String(r[11] || ""),
+    obs: String(r[12] || ""),
+    status: String(r[13] || "Ativo"),
+    localizador: String(r[14] || "")
+  }));
+}
+
+function getPecas() {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PEÇAS");
+  return aba.getDataRange().getValues().slice(1).map(r => ({ id: r[0], nomeBusca: r[1] }));
+}
+
+function getTabelas() {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("TABELAS");
+  var contasRaw = aba.getRange("L2:L").getValues();
+  var contas = contasRaw.map(function(r) { return r[0]; }).filter(String);
+  var dados = aba.getDataRange().getValues();
+  var cabecalhos = dados[0]; 
+  var resultado = {};
+  cabecalhos.forEach(function(coluna, index) {
+    resultado[coluna] = [...new Set(dados.slice(1).map(r => r[index]).filter(v => v !== ""))];
+  });
+  resultado.contas = contas;
+  return resultado;
+}
+
+function gerarPeticaoFormulario(idProcesso, clientes, reus, idsPecas, tipoPeticao, localizadorFisico, resumoFinanceiro) {
+  try {
+    var pastaDestino = "1l3sKkM_swGfBBL5CvIglKzWrVUIC0Ou2";
+    var modeloId = "";
+    
+    // 1. Escolha do Modelo baseado no tipo
+    if (tipoPeticao === "inicial") modeloId = "1fhgDjL17SosDnLDwVuQzV5JnhxMTLapJzNKL8QqssRc";
+    else if (tipoPeticao === "intermediaria") modeloId = "18K5M79wDi4KmxyiQ0TuR-wN5czLpOt4BfioadrHFshQ";
+    else if (tipoPeticao === "recurso") modeloId = "15kMg76jgTkUNmwhOg_ePWjuFK9CS_fHyvrDPlb7KLTw";
+    else if (tipoPeticao === "arquivamento") modeloId = "1K7yt74JRbL641TmQg8E6x-Qad6Fsl4cC4iJAplJL_Hs";
+
+    if (!modeloId) throw new Error("Modelo de documento não encontrado para o tipo selecionado.");
+
+    var planilha = SpreadsheetApp.openById(ID_PLANILHA);
+    
+    // Busca os dados do Processo
+    var p = { numero: "", comarca: "", nVara: "", vara: "", acao: "" };
+    var dadosProc = planilha.getSheetByName("PROCESSOS").getDataRange().getValues();
+    for (var i = 1; i < dadosProc.length; i++) {
+      if (String(dadosProc[i][0]) === String(idProcesso)) {
+        p = { 
+          numero: dadosProc[i][1], 
+          comarca: dadosProc[i][3], 
+          nVara: dadosProc[i][4], 
+          vara: dadosProc[i][5], 
+          acao: dadosProc[i][7] 
+        };
+        break;
+      }
+    }
+
+    var nomesClientes = montarListaNomes(clientes);
+    var qualifClientes = (tipoPeticao === "inicial") ? montarQualificacoes(clientes) : nomesClientes + ", já qualificado nos autos";
+    var qualifReus = (tipoPeticao === "inicial") ? montarQualificacoes(reus) : montarListaNomes(reus) + ", já qualificado nos autos";
+
+    // 2. Define o nome do arquivo dinamicamente
+    var prefixoNome = (tipoPeticao === "arquivamento") ? "Capa de Arquivamento - " : "Petição - ";
+    var copia = DriveApp.getFileById(modeloId).makeCopy(prefixoNome + nomesClientes, DriveApp.getFolderById(pastaDestino));
+    var doc = DocumentApp.openById(copia.getId());
+    var body = doc.getBody();
+
+    // Substituições Básicas (comuns a todos)
+    body.replaceText("\\{\\{VARA\\}\\}", p.vara || "");
+    body.replaceText("\\{\\{COMARCA\\}\\}", p.comarca || "");
+    body.replaceText("\\{\\{TIPO_ACAO\\}\\}", p.acao || "");
+    body.replaceText("\\{\\{QUALIFICACAO_CLIENTE\\}\\}", qualifClientes || "");
+    body.replaceText("\\{\\{QUALIFICACAO_CONTRARIA\\}\\}", qualifReus || "");
+    body.replaceText("\\{\\{NUMERO_PROCESSO\\}\\}", p.numero || "");
+    body.replaceText("\\{\\{NUMERO_VARA\\}\\}", p.nVara || "");
+    body.replaceText("\\{\\{NOME_CLIENTE\\}\\}", nomesClientes || "");
+    body.replaceText("\\{\\{ATIVO_PASSIVO\\}\\}", "movida em face de");
+
+    // 3. Substituições exclusivas para a Capa de Arquivamento
+    if (tipoPeticao === "arquivamento") {
+        body.replaceText("\\{\\{LOCALIZADOR\\}\\}", localizadorFisico || "Não informado");
+        body.replaceText("\\{\\{RESUMO_FINANCEIRO\\}\\}", resumoFinanceiro || "Sem movimentação");        
+    }
+
+    // 4. Injeção de Teses/Peças (Apenas para petições, ignorado no arquivamento)
+    if (tipoPeticao !== "arquivamento") {
+      var abaPecas = planilha.getSheetByName("PEÇAS");
+      var dadosPecas = abaPecas.getDataRange().getValues();
+      var range = body.findText("{{FATOS}}");
+      
+      if (range) {
+        var tagPara = range.getElement().getParent();
+        while (tagPara && tagPara.getType() !== DocumentApp.ElementType.PARAGRAPH) tagPara = tagPara.getParent();
+        if (tagPara) {
+          var container = tagPara.getParent(); 
+          var index = container.getChildIndex(tagPara);
+          
+          for (var j = 0; j < idsPecas.length; j++) {
+            var peca = dadosPecas.find(r => String(r[0]) === String(idsPecas[j]));
+            if (peca && String(peca[3]).length > 20) {
+              try {
+                var corpoFonte = DocumentApp.openById(String(peca[3]).trim()).getBody();
+                for (var k = 0; k < corpoFonte.getNumChildren(); k++) {
+                  var elementoOriginal = corpoFonte.getChild(k).copy();
+                  var inserido = (elementoOriginal.getType() == DocumentApp.ElementType.PARAGRAPH) ? container.insertParagraph(index++, elementoOriginal) :
+                                 (elementoOriginal.getType() == DocumentApp.ElementType.LIST_ITEM) ? container.insertListItem(index++, elementoOriginal) :
+                                 (elementoOriginal.getType() == DocumentApp.ElementType.TABLE) ? container.insertTable(index++, elementoOriginal) : null;
+                  if (inserido && inserido.setFontFamily) inserido.setFontFamily("Arial");
+                }
+              } catch (e) {
+                 Logger.log("Erro ao injetar peça " + idsPecas[j] + ": " + e.message);
+              }
+            }
+          }
+          tagPara.removeFromParent();
+        }
+      }
+    }
+    
+    doc.saveAndClose();
+    
+    // Retorno seguro
+    return {
+      sucesso: true,
+      url: copia.getUrl()
+    };
+    
+  } catch (error) {
+    return {
+      sucesso: false,
+      erro: error.message
+    };
+  }
+}
+
+function montarListaNomes(l) {
+  if (!l || l.length === 0) return "";
+  var nomes = Array.isArray(l) ? l : [l];
+  nomes = nomes.map(n => String(n).trim()).filter(Boolean);
+  if (nomes.length === 0) return "";
+  return nomes.length > 1 ? nomes.slice(0, -1).join(", ") + " e " + nomes.slice(-1) : nomes[0];
+}
+
+function montarQualificacoes(l) {
+  if (!l || l.length === 0) return "";
+  var nomes = Array.isArray(l) ? l : [l];
+  nomes = nomes.map(n => String(n).trim()).filter(Boolean);
+  if (nomes.length === 0) return "";
+
+  // Abre a planilha uma única vez
+  var dados = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS").getDataRange().getValues();
+  
+  return nomes.map(n => montarQualificacaoIndiv(n, dados)).join(" e ");
+}
+
+function montarQualificacaoIndiv(nomeSelecionado, dados) {
+  var busca = String(nomeSelecionado).trim().toLowerCase();
+  
+  for (var i = 1; i < dados.length; i++) {
+    var nomePlanilha = String(dados[i][1]).trim().toLowerCase(); // Coluna B = Nome
+    
+    if (nomePlanilha === busca) {
+      var d = dados[i];
+      // d[14] = Gênero (M/F) conforme a ordem das suas colunas
+      var insc = d[14] === "F" ? "inscrita" : "inscrito";
+      var res = d[14] === "F" ? "residente e domiciliada" : "residente e domiciliado";
+      
+      // PJ (Coluna C / d[2])
+      if (d[2] === "PJ") {
+        return d[1] + ", CNPJ " + d[3] + ", sede em " + d[9] + ", " + d[10] + "/" + d[11];
+      }
+      
+      // PF
+      return d[1] + ", " + d[6] + ", " + d[7] + ", " + d[8] + ", " + insc + " no CPF " + d[3] + ", " + res + " em " + d[9] + ", " + d[10] + "/" + d[11];
+    }
+  }
+  
+  return nomeSelecionado; // Se não achar o cadastro na aba PESSOAS, usa o nome do processo
+}
+
+function salvarPessoa(d) {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
+  var proxId = aba.getLastRow() > 0 ? Number(aba.getRange(aba.getLastRow(), 1).getValue()) + 1 : 1;
+  if(isNaN(proxId)) proxId = 1;
+  aba.appendRow([proxId, d.nome, d.tipo, d.cpf, d.rg, d.nasc, d.naturalidade, d.estadoCivil, d.profissao, d.endereco, d.cidade, d.estado, d.telefone, d.email, d.genero, d.obs, d.dadosBancarios]);
+  return proxId;
+}
+
+function salvarProcesso(d) {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PROCESSOS");
+  
+  if (d.id) {
+    // EDIÇÃO DE PROCESSO EXISTENTE
+    var dados = aba.getDataRange().getValues();
+    var idBusca = String(d.id).replace("'", "").trim();
+    
+    for (var i = 1; i < dados.length; i++) {
+      if (String(dados[i][0]).replace("'", "").trim() === idBusca) {
+        var linha = i + 1;
+        aba.getRange(linha, 2).setValue(d.numero);
+        aba.getRange(linha, 3).setValue(d.tribunal);   // Coluna C
+        aba.getRange(linha, 4).setValue(d.comarca);    // Coluna D
+        aba.getRange(linha, 5).setValue(d.numeroVara); // Coluna E
+        aba.getRange(linha, 6).setValue(d.vara);       // Coluna F
+        aba.getRange(linha, 7).setValue(d.area);       // Coluna G
+        aba.getRange(linha, 8).setValue(d.tipoAcao);   // Coluna H
+        aba.getRange(linha, 9).setValue(d.assunto);    // Coluna I
+        aba.getRange(linha, 10).setValue(d.cliente);   // Coluna J
+        aba.getRange(linha, 11).setValue(d.reu);       // Coluna K
+        aba.getRange(linha, 12).setValue(d.advogado);  // Coluna L
+        aba.getRange(linha, 13).setValue(d.obs);       // Coluna M
+        
+        // Coluna 15 (Localizador - Coluna O)
+        if (d.localizador !== undefined) {
+          aba.getRange(linha, 15).setValue(d.localizador);
+        }
+        
+        return { sucesso: true, msg: "✅ Processo atualizado com sucesso!" };
+      }
+    }
+  } else {
+    // NOVO CADASTRO
+    var dados = aba.getDataRange().getValues();
+    var novoIdString = "00001.00";
+    
+    if (dados.length > 1) { 
+      if (d.isDependente && d.idProcessoPrincipal) {
+        var baseId = String(d.idProcessoPrincipal).split('.')[0]; 
+        var maxDependente = 0;
+        
+        for (var i = 1; i < dados.length; i++) {
+          var idAtual = String(dados[i][0]);
+          if (idAtual.startsWith(baseId + ".")) {
+            var sufixo = parseInt(idAtual.split('.')[1], 10);
+            if (!isNaN(sufixo) && sufixo > maxDependente) {
+              maxDependente = sufixo;
+            }
+          }
+        }
+        var novoSufixo = maxDependente + 1;
+        var sufixoFormatado = novoSufixo < 10 ? "0" + novoSufixo : String(novoSufixo);
+        novoIdString = baseId + "." + sufixoFormatado;
+      } else {
+        var maxBase = 0;
+        for (var i = 1; i < dados.length; i++) {
+          var idAtual = String(dados[i][0]);
+          var baseAtual = parseInt(idAtual.split('.')[0], 10);
+          if (!isNaN(baseAtual) && baseAtual > maxBase) {
+            maxBase = baseAtual;
+          }
+        }
+        var novaBase = maxBase + 1;
+        var baseFormatada = ("00000" + novaBase).slice(-5);
+        novoIdString = baseFormatada + ".00";
+      }
+    }
+    
+    var idParaPlanilha = "'" + novoIdString; 
+    var statusPadrao = "Ativo";
+    var localizadorPadrao = d.localizador || "";
+
+    aba.appendRow([
+      idParaPlanilha, 
+      d.numero, 
+      d.tribunal, 
+      d.comarca, 
+      d.numeroVara, 
+      d.vara, 
+      d.area, 
+      d.tipoAcao, 
+      d.assunto, 
+      d.cliente, 
+      d.reu, 
+      d.advogado, 
+      d.obs, 
+      statusPadrao,     
+      localizadorPadrao 
+    ]);
+    
+    return { sucesso: true, msg: "✅ Processo cadastrado! ID Gerado: " + novoIdString };
+  }
+}
+
+// --- FUNÇÕES DE MOVIMENTAÇÕES E PRAZOS ---
+// === 1. ATUALIZADA: Agora salva o status na 6ª coluna ===
+function salvarMovimentacao(dadosMov) {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("MOVIMENTACOES");
+  var proxId = aba.getLastRow() > 0 ? Number(aba.getRange(aba.getLastRow(), 1).getValue()) + 1 : 1;
+  if(isNaN(proxId)) proxId = 1;
+  
+  // Salva: ID_Andamento, ID_Processo, Data, Prazo, Anotação, Status
+  aba.appendRow([proxId, dadosMov.idProcesso, dadosMov.data, dadosMov.prazo, dadosMov.anotacao, dadosMov.status]);
+  return { sucesso: true };
+}
+
+// === 2. ATUALIZADA: Agora puxa o status para enviar à tela ===
+function getMovimentacoes(idProcesso) {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("MOVIMENTACOES");
+  if (!aba) return []; 
+  
+  var dados = aba.getDataRange().getValues();
+  var historico = [];
+  
+  for (var i = 1; i < dados.length; i++) {
+    if (String(dados[i][1]) === String(idProcesso)) {
+      historico.push({
+        id: dados[i][0],
+        data: dados[i][2] ? String(dados[i][2]) : "",   
+        prazo: dados[i][3] ? String(dados[i][3]) : "",  
+        anotacao: dados[i][4],
+        status: dados[i][5] || "Info" // Lê a 6ª coluna (ou assume Info se estiver vazio)
+      });
+    }
+  }
+  return historico.reverse(); 
+}
+
+// === 3. NOVA FUNÇÃO: Muda o status na planilha para Concluído ===
+function concluirMovimentacaoBackend(idMovimentacao) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("MOVIMENTACOES");
+    var dados = aba.getDataRange().getValues();
+    
+    // Procura a linha exata que tem esse ID
+    for (var i = 1; i < dados.length; i++) {
+      if (String(dados[i][0]) === String(idMovimentacao)) {
+        aba.getRange(i + 1, 6).setValue("Concluído"); // Altera apenas a coluna F (6)
+        return { sucesso: true };
+      }
+    }
+    return { sucesso: false, erro: "Andamento não encontrado." };
+  } catch(e) {
+    return { sucesso: false, erro: e.message };
+  }
+}
+
+function getTodasMovimentacoes() {
+  // 1. CORREÇÃO DO ERRO NULL: Usar openById garante que a planilha será encontrada!
+  var planilha = SpreadsheetApp.openById(ID_PLANILHA);
+  var aba = planilha.getSheetByName("MOVIMENTACOES");
+  
+  if (!aba) return []; 
+  
+  var dados = aba.getDataRange().getValues();
+  var todasMovimentacoes = [];
+  
+  for (var i = 1; i < dados.length; i++) {
+    
+    var statusLinha = String(dados[i][5] || "").trim(); // Coluna F
+    var prazoLinha = dados[i][3] ? String(dados[i][3]) : ""; // Coluna D
+    
+    if (statusLinha === "Pendente" && prazoLinha) { 
+      todasMovimentacoes.push({
+        idProcesso: String(dados[i][1]).trim(), // Coluna B
+        data: dados[i][2] ? String(dados[i][2]) : "", // Coluna C
+        prazo: prazoLinha, // Coluna D
+        anotacao: dados[i][4] ? String(dados[i][4]) : "", // Coluna E
+        status: statusLinha // Coluna F
+      });
+    }
+  }
+  return todasMovimentacoes; 
+}
+
+function getModelosDocumentos() {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("GER_DOC");
+    if (!aba) return [];
+    
+    var dados = aba.getDataRange().getValues();
+    if (dados.length <= 1) return [];
+    
+    var modelos = [];
+    // Pula a linha do cabeçalho e lê as colunas Nome_busca (A) e ID (B)
+    for (var i = 1; i < dados.length; i++) {
+      if (dados[i][0] && dados[i][1]) {
+        modelos.push({
+          nomeBusca: dados[i][0].toString(),
+          id: dados[i][1].toString()
+        });
+      }
+    }
+    return modelos;
+  } catch (e) {
+    Logger.log("Erro ao buscar modelos da aba GER_DOC: " + e.message);
+    return [];
+  }
+}
+
+function getNomesPessoas() {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
+    if (!aba) return [];
+    
+    var dados = aba.getDataRange().getValues();
+    if (dados.length <= 1) return [];
+    
+    var nomes = [];
+    // Varre a planilha adicionando o nome cadastrado (Coluna B / Índice 1)
+    for (var i = 1; i < dados.length; i++) {
+      if (dados[i][1]) {
+        nomes.push(dados[i][1].toString());
+      }
+    }
+    return nomes;
+  } catch (e) {
+    return [];
+  }
+}
+
+function gerarDocumentoPessoa(idModelo, nomeCliente, local, data, servicos, valor, parcelas, dataPagamento) {
+  try {
+    var qualificacaoCompleta = nomeCliente;
+    
+    // 1. DETECÇÃO BLINDADA: Tenta usar a função nativa se ela se chamar 'qualificacao' ou 'getQualificacao'
+    if (typeof qualificacao === "function") {
+      qualificacaoCompleta = qualificacao(nomeCliente);
+    } else if (typeof getQualificacao === "function") {
+      qualificacaoCompleta = getQualificacao(nomeCliente);
+    } else {
+      // Fallback seguro: Caso o nome seja outro, faz a leitura direta dos dados
+      var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
+      var dados = aba.getDataRange().getValues();
+      for (var i = 1; i < dados.length; i++) {
+        if (dados[i][1] === nomeCliente) {
+          var d = dados[i];
+          var insc = d[14] === "F" ? "inscrita" : "inscrito";
+          var res = d[14] === "F" ? "residente e domiciliada" : "residente e domiciliado";
+          if (d[2] === "PJ") {
+            qualificacaoCompleta = d[1] + ", CNPJ " + d[3] + ", sede em " + d[9] + ", " + d[10] + "/" + d[11];
+          } else {
+            qualificacaoCompleta = d[1] + ", " + d[6] + ", " + d[7] + ", " + d[8] + ", " + insc + " no CPF " + d[3] + ", " + res + " em " + d[9] + ", " + d[10] + "/" + d[11] + ", telefone " + d[12] + ", email " + d[13] + ".";
+          }
+          break;
+        }
+      }
+    }
+    
+    // 2. BUSCA DA PASTA DE DESTINO (03_Petições_Geradas)
+    var buscaPastas = DriveApp.getFoldersByName("03_Petições_Geradas");
+    var pastaDestino = buscaPastas.hasNext() ? buscaPastas.next() : DriveApp.getRootFolder();
+    
+    // 3. PROCESSAMENTO DO ARQUIVO: Puxa o modelo do Google Drive
+    var arquivoModelo = DriveApp.getFileById(idModelo);
+    var nomeNovoDoc = arquivoModelo.getName() + " - " + nomeCliente;
+    
+    // Cria a cópia diretamente dentro da pasta de destino desejada
+    var copia = arquivoModelo.makeCopy(nomeNovoDoc, pastaDestino);
+    var docCopia = DocumentApp.openById(copia.getId());
+    var body = docCopia.getBody();
+    
+    // Executa a substituição das 4 tags base obligatórias
+    body.replaceText("\\{\\{NOME\\}\\}", nomeCliente);
+    body.replaceText("\\{\\{QUALIFICACAO_CLIENTE\\}\\}", qualificacaoCompleta);
+    body.replaceText("\\{\\{local\\}\\}", local);
+    body.replaceText("\\{\\{data\\}\\}", data);
+    
+    // Executa as novas substituições condicionais para os contratos
+    body.replaceText("\\{\\{SERVIÇOS\\}\\}", servicos || "");
+    body.replaceText("\\{\\{VALOR\\}\\}", valor || "");
+    body.replaceText("\\{\\{DATA_PAGAMENTO\\}\\}", dataPagamento || "");
+    
+    // Trata de forma robusta e exata tanto {{PARCELAS}} quanto a variação {PARCELAS}} enviada
+    body.replaceText("\\{\\{PARCELAS\\}\\}", parcelas || "");
+    body.replaceText("\\{PARCELAS\\}\\}", parcelas || "");
+    
+    docCopia.saveAndClose();
+    
+    return {
+      sucesso: true,
+      url: copia.getUrl()
+    };
+  } catch (e) {
+    return {
+      sucesso: false,
+      erro: e.message
+    };
+  }
+}
+
+function gerarDocumentoPessoa(idModelo, nomeCliente, local, data) {
+  try {
+    var qualificacaoCompleta = nomeCliente;
+    
+    // 1. DETECÇÃO BLINDADA: Tenta usar a função nativa se ela se chamar 'qualificacao' ou 'getQualificacao'
+    if (typeof qualificacao === "function") {
+      qualificacaoCompleta = qualificacao(nomeCliente);
+    } else if (typeof getQualificacao === "function") {
+      qualificacaoCompleta = getQualificacao(nomeCliente);
+    } else {
+      // Fallback seguro: Caso o nome seja outro, faz a leitura direta e idêntica dos seus dados
+      var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
+      var dados = aba.getDataRange().getValues();
+      for (var i = 1; i < dados.length; i++) {
+        if (dados[i][1] === nomeCliente) {
+          var d = dados[i];
+          var insc = d[14] === "F" ? "inscrita" : "inscrito";
+          var res = d[14] === "F" ? "residente e domiciliada" : "residente e domiciliado";
+          if (d[2] === "PJ") {
+            qualificacaoCompleta = d[1] + ", CNPJ " + d[3] + ", sede em " + d[9] + ", " + d[10] + "/" + d[11];
+          } else {
+            qualificacaoCompleta = d[1] + ", " + d[6] + ", " + d[7] + ", " + d[8] + ", " + insc + " no CPF " + d[3] + ", " + res + " em " + d[9] + ", " + d[10] + "/" + d[11] + ", telefone " + d[12] + ", email " + d[13] + ".";
+          }
+          break;
+        }
+      }
+    }
+    
+    // 2. BUSCA DA PASTA DE DESTINO (03_Petições_Geradas)
+    var buscaPastas = DriveApp.getFoldersByName("03_Petições_Geradas");
+    // Se encontrar a pasta, usa ela. Se não encontrar (por erro de digitação, etc), salva na raiz do Drive por segurança.
+    var pastaDestino = buscaPastas.hasNext() ? buscaPastas.next() : DriveApp.getRootFolder();
+    
+    // 3. PROCESSAMENTO DO ARQUIVO: Puxa o modelo do Google Drive
+    var arquivoModelo = DriveApp.getFileById(idModelo);
+    var nomeNovoDoc = arquivoModelo.getName() + " - " + nomeCliente;
+    
+    // CORREÇÃO: Cria a cópia diretamente dentro da pasta de destino desejada
+    var copia = arquivoModelo.makeCopy(nomeNovoDoc, pastaDestino);
+    var docCopia = DocumentApp.openById(copia.getId());
+    var body = docCopia.getBody();
+    
+    // Executa a substituição das 4 tags exatas nas quais o modelo foi preparado
+    body.replaceText("\\{\\{NOME\\}\\}", nomeCliente);
+    body.replaceText("\\{\\{QUALIFICACAO_CLIENTE\\}\\}", qualificacaoCompleta);
+    body.replaceText("\\{\\{local\\}\\}", local);
+    body.replaceText("\\{\\{data\\}\\}", data);
+    
+    docCopia.saveAndClose();
+    
+    return {
+      sucesso: true,
+      url: copia.getUrl()
+    };
+  } catch (e) {
+    return {
+      sucesso: false,
+      erro: e.message
+    };
+  }
+}
+
+// --- BUSCAR TODAS AS PESSOAS PARA O SISTEMA DE EDIÇÃO ---
+function obterPessoasEdicao() {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
+    if (!aba) {
+      return [];
+    }
+    var dados = aba.getDataRange().getValues();
+    var lista = [];
+    
+    // Varre a planilha a partir da linha 2 (pulando o cabeçalho)
+    for (var i = 1; i < dados.length; i++) {
+      if (dados[i][0] !== "" && dados[i][0] !== undefined) { // Se houver um ID válido
+        
+        // Tratamento cirúrgico para evitar que o formato nativo de Data do Google quebre o JSON
+        var dataNasc = "";
+        if (dados[i][5] instanceof Date) {
+          dataNasc = dados[i][5].toISOString().substring(0, 10);
+        } else if (dados[i][5]) {
+          dataNasc = String(dados[i][5]);
+        }
+
+        lista.push({
+          id: String(dados[i][0]),
+          nome: String(dados[i][1] || ""),
+          tipo: String(dados[i][2] || ""),
+          cpf: String(dados[i][3] || ""),
+          rg: String(dados[i][4] || ""),
+          nasc: dataNasc,
+          naturalidade: String(dados[i][6] || ""),
+          estadoCivil: String(dados[i][7] || ""),
+          profissao: String(dados[i][8] || ""),
+          endereco: String(dados[i][9] || ""),
+          cidade: String(dados[i][10] || ""),
+          estado: String(dados[i][11] || ""),
+          telefone: String(dados[i][12] || ""),
+          email: String(dados[i][13] || ""),
+          genero: String(dados[i][14] || ""),         
+          obs: String(dados[i][15] || ""),
+          dadosBancarios: String(dados[i][16] || "")
+        });
+      }
+    }
+    return lista;
+  } catch (e) {
+    Logger.log("Erro ao obter pessoas: " + e.toString());
+    return [];
+  }
+}
+
+// --- ATUALIZAR DADOS DE UMA PESSOA JÁ EXISTENTE ---
+function atualizarPessoa(dados) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
+    var data = aba.getDataRange().getValues();
+    
+    // Procura pela linha que possui o ID correspondente na Coluna A
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][0]) === String(dados.id)) {
+        var linhaPlanilha = i + 1; // Converte o índice do array para o número da linha na planilha
+        
+        // Sobrescreve as colunas daquela linha com os novos dados digitados
+        aba.getRange(linhaPlanilha, 2).setValue(dados.nome);
+        aba.getRange(linhaPlanilha, 3).setValue(dados.tipo);
+        aba.getRange(linhaPlanilha, 4).setValue(dados.cpf);
+        aba.getRange(linhaPlanilha, 5).setValue(dados.rg);
+        aba.getRange(linhaPlanilha, 6).setValue(dados.nasc);
+        aba.getRange(linhaPlanilha, 7).setValue(dados.naturalidade);
+        aba.getRange(linhaPlanilha, 8).setValue(dados.estadoCivil);
+        aba.getRange(linhaPlanilha, 9).setValue(dados.profissao);
+        aba.getRange(linhaPlanilha, 10).setValue(dados.endereco);
+        aba.getRange(linhaPlanilha, 11).setValue(dados.cidade);
+        aba.getRange(linhaPlanilha, 12).setValue(dados.estado);
+        aba.getRange(linhaPlanilha, 13).setValue(dados.telefone);
+        aba.getRange(linhaPlanilha, 14).setValue(dados.email);
+        aba.getRange(linhaPlanilha, 15).setValue(dados.genero);
+        aba.getRange(linhaPlanilha, 16).setValue(dados.obs);
+        aba.getRange(linhaPlanilha, 17).setValue(dados.dadosBancarios);
+        
+        return { sucesso: true };
+      }
+    }
+    return { sucesso: false, erro: "ID da pessoa não foi localizado na planilha." };
+  } catch (e) {
+    return { sucesso: false, erro: e.toString() };
+  }
+}
+
+function cancelarLancamento(id) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("FINANCEIRO");
+    var dados = aba.getDataRange().getValues();
+    
+    for (var i = 1; i < dados.length; i++) {
+      if (String(dados[i][0]) === String(id)) {
+        var linhaPlanilha = i + 1;
+        
+        // Altera o Status (Coluna 9) para "Cancelado"
+        aba.getRange(linhaPlanilha, 9).setValue("Cancelado");
+        
+        // Opcional: Se quiser limpar a data de baixa caso o título tenha sido cancelado, descomente a linha abaixo:
+        // aba.getRange(linhaPlanilha, 11).setValue("");
+        
+        return { sucesso: true };
+      }
+    }
+    return { sucesso: false, erro: "Lançamento não encontrado." };
+  } catch (e) {
+    return { sucesso: false, erro: e.toString() };
+  }
+}
+
+// === NOVA FUNÇÃO: Exclui uma linha inteira do Financeiro ===
+function excluirLancamentoBackend(idLancamento) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("FINANCEIRO");
+    var dados = aba.getDataRange().getValues();
+    
+    // Procura a linha exata que tem esse ID
+    for (var i = 1; i < dados.length; i++) {
+      if (String(dados[i][0]) === String(idLancamento)) {
+        aba.deleteRow(i + 1); // +1 porque o array começa em 0 e a planilha começa na linha 1
+        return { sucesso: true };
+      }
+    }
+    return { sucesso: false, erro: "Lançamento não encontrado." };
+  } catch(e) {
+    return { sucesso: false, erro: e.message };
+  }
+}
+
+// ==========================================
+// MOTOR DO DASHBOARD (Cálculos de Totais)
+// ==========================================
+function atualizarDashboard() {
+  const hoje = new Date();
+  hoje.setHours(0, 0, 0, 0); 
+  
+  const mesAtual = hoje.getMonth();
+  const anoAtual = hoje.getFullYear();
+
+  let saldoEscritorio = 0, saldoBarbara = 0, saldoSicoob = 0;
+  let abertoRec = 0, abertoDesp = 0;
+  let vencidoRec = 0, vencidoDesp = 0;
+
+  // Lógica Financeira
+  if (typeof dadosFinanceiros !== 'undefined' && dadosFinanceiros.length > 0) {
+    dadosFinanceiros.forEach(r => {
+      let valor = parseFloat(r.valor) || 0;
+      let dataVenc = new Date(r.vencimento || r.data); // Usa vencimento ou data fallback
+      
+      // 1. Saldos em Conta
+      if (r.status === "Baixado") {
+        let multiplicador = (r.tipo === "Despesa") ? -1 : 1;
+        if (r.conta === "Escritório") saldoEscritorio += (valor * multiplicador);
+        if (r.conta === "Bárbara") saldoBarbara += (valor * multiplicador);
+        if (r.conta === "Sicoob CC") saldoSicoob += (valor * multiplicador);
+      }
+
+      // 2. Em Aberto (Este mês e próximo)
+      if (r.status === "Em Aberto" && !isNaN(dataVenc.getTime())) {
+        let mesVenc = dataVenc.getMonth();
+        let anoVenc = dataVenc.getFullYear();
+        
+        let isMesAtual = (mesVenc === mesAtual && anoVenc === anoAtual);
+        let isMesProximo = (mesVenc === (mesAtual + 1) % 12 && anoVenc === anoAtual + Math.floor((mesAtual + 1) / 12));
+
+        if (isMesAtual || isMesProximo) {
+          if (r.tipo === "Receita") abertoRec += valor;
+          if (r.tipo === "Despesa") abertoDesp += valor;
+        }
+      }
+
+      // 3. Vencidos
+      if (r.status === "Vencido" || (r.status === "Em Aberto" && dataVenc < hoje)) {
+        if (r.tipo === "Receita") vencidoRec += valor;
+        if (r.tipo === "Despesa") vencidoDesp += valor;
+      }
+    });
+  }
+
+  // Lógica Processual (Simulada para a estrutura de processos se você já tiver dadosProcessos)
+  let processos30d = 0, processosVencidos = 0;
+  if (typeof dadosProcessos !== 'undefined' && dadosProcessos.length > 0) {
+    dadosProcessos.forEach(p => {
+      let dataPrazo = new Date(p.prazo); 
+      if (!isNaN(dataPrazo.getTime()) && p.status !== "Concluído") {
+        let diffDias = Math.ceil((dataPrazo.getTime() - hoje.getTime()) / (1000 * 3600 * 24)); 
+        if (diffDias < 0) processosVencidos++;
+        else if (diffDias >= 0 && diffDias <= 30) processos30d++;
+      }
+    });
+  }
+
+  // Renderiza na tela
+  const formatar = (v) => "R$ " + v.toLocaleString('pt-BR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  
+  document.getElementById("dash_saldo_escritorio").innerText = formatar(saldoEscritorio);
+  document.getElementById("dash_saldo_barbara").innerText = formatar(saldoBarbara);
+  document.getElementById("dash_saldo_sicoob").innerText = formatar(saldoSicoob);
+  document.getElementById("dash_aberto_receitas").innerText = formatar(abertoRec);
+  document.getElementById("dash_aberto_despesas").innerText = formatar(abertoDesp);
+  document.getElementById("dash_vencido_receitas").innerText = formatar(vencidoRec);
+  document.getElementById("dash_vencido_despesas").innerText = formatar(vencidoDesp);
+  document.getElementById("dash_prazos_30d").innerText = processos30d;
+  document.getElementById("dash_prazos_vencidos").innerText = processosVencidos;
+}
+
+function gerarDocumentoRecibo(idProcesso, cliente, numeroProcesso, dadosRecibo) {
+  try {
+    // 1. Defina o ID do documento Modelo do Recibo que está no seu Drive
+    const ID_MODELO_RECIBO = "1bcJyGS46f8mY6I4lkG57KhwH2gUFcO4HtRfHTAQIxeQ"; 
+    
+    // 2. Defina o ID da pasta onde os recibos gerados serão salvos
+    const ID_PASTA_DESTINO = "1l3sKkM_swGfBBL5CvIglKzWrVUIC0Ou2"; 
+
+    // Copia o arquivo base para a pasta de destino
+    const modelo = DriveApp.getFileById(ID_MODELO_RECIBO);
+    const pastaDestino = DriveApp.getFolderById(ID_PASTA_DESTINO);
+    const dataAtual = new Date().toLocaleDateString('pt-BR');
+    
+    const novoArquivo = modelo.makeCopy(`Recibo - ${cliente} - Proc ${numeroProcesso} - ${dataAtual}`, pastaDestino);
+    const doc = DocumentApp.openById(novoArquivo.getId());
+    const body = doc.getBody();
+
+    // 3. Substitui as Tags Universais
+    body.replaceText("{{CLIENTE}}", cliente || "");
+    body.replaceText("{{NUMERO_PROCESSO}}", numeroProcesso || "");
+    body.replaceText("{{DATA}}", dataAtual);
+    
+    const qualificacaoFinal = montarQualificacao(cliente);
+    body.replaceText("{{QUALIFICACAO_CLIENTE}}", qualificacaoFinal);
+    
+    // 4. Substitui as Tags Específicas do Recibo (vindas do Modal)
+    body.replaceText("{{VALOR_AUTOS}}", dadosRecibo.valor_autos);
+    body.replaceText("{{HONORARIOS}}", dadosRecibo.honorarios);
+    body.replaceText("{{CUSTAS}}", dadosRecibo.custas);
+    body.replaceText("{{TARIFA}}", dadosRecibo.tarifa);
+    body.replaceText("{{VALOR_LIQUIDO}}", dadosRecibo.valor_liquido);
+    body.replaceText("{{DADOS_BANCARIOS}}", dadosRecibo.dados_bancarios);
+    body.replaceText("{{QUITACAO}}", dadosRecibo.quitacao);
+
+    doc.saveAndClose();
+
+    return { 
+      sucesso: true, 
+      url: novoArquivo.getUrl() 
+    };
+
+  } catch (e) {
+    return { sucesso: false, erro: e.toString() };
+  }
+}
+
+function mudarStatusProcessoBackend(id, novoStatus, localizador) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PROCESSOS");
+    var dados = aba.getDataRange().getValues();
+    var idBusca = String(id).replace("'", "").trim();
+
+    for (var i = 1; i < dados.length; i++) {
+      var idPlanilha = String(dados[i][0]).replace("'", "").trim();
+      
+      if (idPlanilha === idBusca) {
+        var linha = i + 1;
+
+        // Atualiza o Status na Coluna 14 (Coluna N)
+        aba.getRange(linha, 14).setValue(novoStatus);
+
+        // Se estiver arquivando, salva o Localizador na Coluna 15 (Coluna O)
+        if (novoStatus === "Inativo" && localizador) {
+          aba.getRange(linha, 15).setValue(localizador);
+        }
+
+        var msgRetorno = (novoStatus === "Inativo")
+          ? "📦 Processo ARQUIVADO com sucesso! Localização: " + localizador
+          : "✅ Processo REATIVADO com sucesso!";
+
+        return { sucesso: true, msg: msgRetorno };
+      }
+    }
+    return { sucesso: false, msg: "Processo não encontrado na planilha." };
+  } catch (e) {
+    return { sucesso: false, msg: "Erro no servidor: " + e.toString() };
+  }
+}
+
+function obterProximoLocalizadorBackend() {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PROCESSOS");
+    if (!aba) return "000001/01";
+    
+    var dados = aba.getDataRange().getValues();
+    var maxCaixa = 0;
+    var maxPosicao = 0;
+
+    for (var i = 1; i < dados.length; i++) {
+      var loc = String(dados[i][14] || "").trim(); // Coluna 15 (Índice 14)
+      if (loc && loc.indexOf("/") !== -1) {
+        var partes = loc.split("/");
+        var caixa = parseInt(partes[0], 10);
+        var pos = parseInt(partes[1], 10);
+        if (!isNaN(caixa) && !isNaN(pos)) {
+          if (caixa > maxCaixa) {
+            maxCaixa = caixa;
+            maxPosicao = pos;
+          } else if (caixa === maxCaixa && pos > maxPosicao) {
+            maxPosicao = pos;
+          }
+        }
+      }
+    }
+
+    if (maxCaixa === 0) return "000001/01";
+
+    var proxPos = maxPosicao + 1;
+    var strCaixa = ("000000" + maxCaixa).slice(-6);
+    var strPos = ("00" + proxPos).slice(-2);
+    return strCaixa + "/" + strPos;
+  } catch (e) {
+    return "000001/01";
+  }
+}
+
+// --- ATUALIZAR LANÇAMENTO FINANCEIRO EXISTENTE ---
+function atualizarFinanceiro(dados) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("FINANCEIRO");
+    var data = aba.getDataRange().getValues();
+    
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][0]) === String(dados.id)) {
+        var linha = i + 1; // Linha correspondente na planilha
+        
+        // Trava de segurança: impede edição se estiver Cancelado
+        var statusAtual = String(data[i][8]);
+        if (statusAtual === "Cancelado") {
+          return { sucesso: false, erro: "Lançamentos cancelados não podem ser editados." };
+        }
+
+        aba.getRange(linha, 3).setValue(dados.tipo);
+        aba.getRange(linha, 4).setValue(dados.clienteFornecedor);
+        aba.getRange(linha, 5).setValue(dados.categoria);
+        aba.getRange(linha, 6).setValue(dados.descricao);
+        aba.getRange(linha, 7).setValue(Number(dados.valor) || 0);
+        aba.getRange(linha, 8).setValue(dados.processo);
+        aba.getRange(linha, 10).setValue(dados.vencimento);
+
+        return { sucesso: true };
+      }
+    }
+    return { sucesso: false, erro: "Lançamento não encontrado na planilha." };
+  } catch (e) {
+    return { sucesso: false, erro: e.message };
+  }
+}
+
+// --- ADICIONAR NOVO ITEM NAS TABELAS ---
+function adicionarItemTabela(nomeColuna, novoValor) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("TABELAS");
+    
+    // Pega os cabeçalhos da primeira linha para descobrir em qual coluna salvar
+    var cabecalhos = aba.getRange(1, 1, 1, aba.getLastColumn()).getValues()[0];
+    
+    // Procura a coluna exata (adiciona 1 porque o array começa em 0 e as colunas do sheets em 1)
+    var colIndex = cabecalhos.indexOf(nomeColuna) + 1;
+    
+    if (colIndex === 0) {
+      return { sucesso: false, erro: "Coluna '" + nomeColuna + "' não encontrada na aba TABELAS. Verifique o cabeçalho." };
+    }
+    
+    // Pega todos os dados dessa coluna para achar a última linha preenchida nela
+    var dadosColuna = aba.getRange(1, colIndex, aba.getLastRow(), 1).getValues();
+    var linhaVazia = 1;
+    
+    for (var i = 0; i < dadosColuna.length; i++) {
+      if (String(dadosColuna[i][0]).trim() === "") {
+        linhaVazia = i + 1;
+        break;
+      }
+      linhaVazia = i + 2; // Se não achar vazia no meio, vai para o final
+    }
+    
+    // Salva o novo valor
+    aba.getRange(linhaVazia, colIndex).setValue(novoValor);
+    
+    return { sucesso: true, valor: novoValor, tipo: nomeColuna };
+  } catch (e) {
+    return { sucesso: false, erro: e.message };
+  }
+}
+
+// --- CADASTRO RÁPIDO DE PESSOA (Apenas Nome) ---
+function salvarPessoaRapida(nome) {
+  try {
+    var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
+    var proxId = aba.getLastRow() > 1 ? Number(aba.getRange(aba.getLastRow(), 1).getValue()) + 1 : 1;
+    if(isNaN(proxId)) proxId = 1;
+    
+    // Insere o ID, o Nome, e deixa os outros campos em branco. 
+    // Colocamos "Não Informado" no tipo para lembrar que é um cadastro incompleto.
+    aba.appendRow([proxId, nome, "Não Informado", "", "", "", "", "", "", "", "", "", "", "", "", ""]);
+    
+    return { sucesso: true, nome: nome };
+  } catch (e) {
+    return { sucesso: false, erro: e.toString() };
+  }
+}
+
+// === Pesquisar Processos por Tipo e Assunto ===
+function buscarProcessosPorFiltro(filtroTipoAcao, filtroAssunto) {
+  try {
+    // CORREÇÃO AQUI: Usa a constante ID_PLANILHA para acessar a planilha
+    var planilha = SpreadsheetApp.openById(ID_PLANILHA);
+    var guiaProcessos = planilha.getSheetByName("PROCESSOS");
+    
+    if(!guiaProcessos) return [];
+    
+    var dados = guiaProcessos.getDataRange().getValues();
+    dados.shift(); // Remove o cabeçalho
+    
+    var resultados = [];
+    
+    // Tratamento dos filtros (em minúsculo para busca segura)
+    var txtFiltroTipo = (filtroTipoAcao || "").trim().toLowerCase();
+    var txtFiltroAssunto = (filtroAssunto || "").trim().toLowerCase();
+    
+    for (var i = 0; i < dados.length; i++) {
+      var linha = dados[i];
+      
+      var tribunal = linha[2] ? linha[2].toString().trim() : "";
+      var comarca = linha[3] ? linha[3].toString().trim() : "";
+      var area = linha[6] ? linha[6].toString().trim() : "";
+      var tipoAcao = linha[7] ? linha[7].toString().trim() : "";
+      var assunto = linha[8] ? linha[8].toString().trim() : "";
+      var cliente = linha[9] ? linha[9].toString().trim() : "";
+      var contrario = linha[10] ? linha[10].toString().trim() : "";
+      
+      var txtLinhaTipo = tipoAcao.toLowerCase();
+      var txtLinhaAssunto = assunto.toLowerCase();
+      
+      var validarTipo = true;
+      var validarAssunto = true;
+      
+      // Se tiver algo selecionado no filtro, exige correspondência
+      if (txtFiltroTipo !== "") {
+        validarTipo = txtLinhaTipo.includes(txtFiltroTipo);
+      }
+      
+      if (txtFiltroAssunto !== "") {
+        validarAssunto = txtLinhaAssunto.includes(txtFiltroAssunto);
+      }
+      
+      if (validarTipo && validarAssunto) {
+        resultados.push({
+          area: area,
+          assunto: assunto,
+          tipoAcao: tipoAcao,
+          tribunal: tribunal,
+          comarca: comarca,
+          cliente: cliente,
+          contrario: contrario
+        });
+      }
+    }
+    
+    return resultados;
+    
+  } catch (e) {
+    throw new Error("Erro na busca: " + e.message);
+  }
+}

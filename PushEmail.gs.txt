@@ -1,0 +1,147 @@
+// =====================================================================
+// LEITURA DOS E-MAILS DE ACOMPANHAMENTO ("PUSH") DOS TRIBUNAIS
+// =====================================================================
+// Lê, no Gmail da conta dona deste script, os e-mails automáticos dos tribunais e lança cada um
+// como movimentação na aba ANDAMENTOS_CNJ. Assim eles aparecem no quadro de novidades do Painel
+// e na tela do processo, junto com o que vem do DataJud, mas praticamente no mesmo dia.
+//
+// Os e-mails de cada advogado chegam aqui por um encaminhamento automático do Gmail
+// (veja o passo a passo no arquivo INSTALAR-PUSH.md).
+//
+// Tribunais atendidos até agora: Projudi (TJPR).
+// Para incluir outro tribunal, acrescente um item na lista PUSH_FONTES.
+// =====================================================================
+
+var PUSH_FONTES = [
+  {
+    nome: "Projudi TJPR",
+    busca: 'from:projudisistema@tjpr.jus.br',
+    ler: pushLerProjudi_
+  }
+];
+
+var PUSH_DIAS_PRIMEIRA = 30; // na primeira leitura, olha os e-mails dos últimos 30 dias
+var PUSH_DIAS_ROTINA = 3;    // depois, só os dos últimos 3 dias (o que já foi lido não entra de novo)
+
+var PUSH_MESES = { janeiro: "01", fevereiro: "02", "março": "03", marco: "03", abril: "04", maio: "05", junho: "06",
+  julho: "07", agosto: "08", setembro: "09", outubro: "10", novembro: "11", dezembro: "12" };
+
+// ---------------------------------------------------------------------
+// PROJUDI (TJPR)
+// ---------------------------------------------------------------------
+// Recebe o texto do e-mail e devolve { numero, orgao, movimento, detalhe } ou null se não entender.
+function pushLerProjudi_(texto) {
+  var t = String(texto || "").replace(/\r/g, "");
+  var mNum = t.match(/PROCESSO JUDICIAL N[ºo°.]*\s*([\d.\-]{20,25})/i) || t.match(/(\d{7}-\d{2}\.\d{4}\.\d\.\d{2}\.\d{4})/);
+  if (!mNum) return null;
+  var mJuizo = t.match(/JU[IÍ]ZO:\s*(.+)/i);
+
+  // O aviso em si: o texto depois da saudação "Sr(a). ...;"
+  var aviso = "";
+  var iSaud = t.search(/Sr\(a\)\.?/i);
+  if (iSaud !== -1) {
+    var resto = t.slice(iSaud);
+    var fimSaud = resto.indexOf(";");
+    aviso = (fimSaud !== -1 ? resto.slice(fimSaud + 1) : resto);
+  } else {
+    aviso = t;
+  }
+  aviso = aviso.replace(/\s+/g, " ").trim();
+
+  var mMov = aviso.match(/referente [àa] movimenta[çc][ãa]o\s+(.+?)\s*(\(|,|\.\s)/i);
+  var movOriginal = mMov ? mMov[1].trim() : "";
+  var mOcorrido = aviso.match(/ocorrid[oa] em (\d{1,2}) de ([a-zçã]+) de (\d{4})/i);
+  var ocorrido = mOcorrido ? ("0" + mOcorrido[1]).slice(-2) + "/" + (PUSH_MESES[mOcorrido[2].toLowerCase()] || "??") + "/" + mOcorrido[3] : "";
+
+  var resumo;
+  if (/leitura registrada automaticamente/i.test(aviso)) resumo = "Intimação lida automaticamente (decurso de 10 dias)";
+  else if (/teve sua leitura registrada|foi lida|leitura (foi )?confirmada/i.test(aviso)) resumo = "Intimação lida";
+  else if (/intima[çc][ãa]o/i.test(aviso)) resumo = "Intimação";
+  else if (/cita[çc][ãa]o/i.test(aviso)) resumo = "Citação";
+  else resumo = "Aviso do Projudi";
+  if (movOriginal) resumo += ": " + movOriginal;
+  if (ocorrido) resumo += " (de " + ocorrido + ")";
+
+  return {
+    numero: mNum[1],
+    orgao: mJuizo ? mJuizo[1].trim() : "",
+    movimento: resumo,
+    detalhe: aviso
+  };
+}
+
+// ---------------------------------------------------------------------
+// ROTINA: lê os e-mails novos e grava na aba ANDAMENTOS_CNJ
+// ---------------------------------------------------------------------
+function lerEmailsPush() {
+  var trava = LockService.getScriptLock();
+  if (!trava.tryLock(30000)) return;
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var primeira = !props.getProperty("PUSH_JA_LEU");
+    var dias = primeira ? PUSH_DIAS_PRIMEIRA : PUSH_DIAS_ROTINA;
+    var chaves = cnjLerChaves_();
+
+    // processos cadastrados, por número só com dígitos
+    var porNumero = {};
+    getProcessos().forEach(function (p) {
+      var d = String(p.numero || "").replace(/\D/g, "");
+      if (d.length === 20) porNumero[d] = String(p.id).replace("'", "").trim();
+    });
+
+    var agora = Utilities.formatDate(new Date(), "America/Sao_Paulo", "yyyy-MM-dd HH:mm");
+    var linhas = [], naoEntendidos = 0;
+    PUSH_FONTES.forEach(function (fonte) {
+      var conversas = GmailApp.search(fonte.busca + " newer_than:" + dias + "d", 0, 200);
+      conversas.forEach(function (conversa) {
+        conversa.getMessages().forEach(function (msg) {
+          var chave = "email:" + msg.getId();
+          if (chaves.chaves[chave]) return;
+          chaves.chaves[chave] = true;
+          var lido = fonte.ler(msg.getPlainBody());
+          if (!lido) { naoEntendidos++; return; }
+          var limpo = lido.numero.replace(/\D/g, "");
+          var num = cnjLerNumero(limpo);
+          var numeroFormatado = num.formatado || lido.numero;
+          var idProcesso = porNumero[limpo] || "";
+          var cls = cnjClassificar_(lido.movimento, "");
+          var dataHora = Utilities.formatDate(msg.getDate(), "America/Sao_Paulo", "yyyy-MM-dd HH:mm");
+          linhas.push([chave, idProcesso, numeroFormatado, dataHora, "E-mail " + fonte.nome, "", lido.movimento.slice(0, 300),
+            lido.detalhe.slice(0, 500), lido.orgao, cls.tipo || "Intimação", "Sim", "", agora]);
+        });
+      });
+    });
+
+    if (linhas.length) {
+      linhas.sort(function (a, b) { return a[3] < b[3] ? -1 : 1; });
+      var aba = chaves.aba;
+      aba.getRange(aba.getLastRow() + 1, 1, linhas.length, CNJ_CABECALHO_ANDAMENTOS.length).setNumberFormat("@").setValues(linhas);
+    }
+    props.setProperty("PUSH_JA_LEU", "1");
+    Logger.log("E-mails de push: " + linhas.length + " lançados" + (naoEntendidos ? ", " + naoEntendidos + " não reconhecidos" : "") + ".");
+  } finally {
+    trava.releaseLock();
+  }
+}
+
+// Liga a leitura automática a cada 30 minutos (rodar uma vez pelo editor)
+function instalarRotinaPush() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === "lerEmailsPush") ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger("lerEmailsPush").timeBased().everyMinutes(30).create();
+  Logger.log("Pronto! Os e-mails de push serão lidos a cada 30 minutos.");
+}
+
+// Teste: mostra o que o sistema entende dos últimos e-mails, SEM gravar nada
+function testarLeituraPush() {
+  PUSH_FONTES.forEach(function (fonte) {
+    var conversas = GmailApp.search(fonte.busca + " newer_than:30d", 0, 5);
+    Logger.log(fonte.nome + ": " + conversas.length + " conversa(s) encontrada(s) nos últimos 30 dias.");
+    conversas.forEach(function (c) {
+      var msg = c.getMessages()[c.getMessages().length - 1];
+      var lido = fonte.ler(msg.getPlainBody());
+      Logger.log(lido ? lido.numero + " | " + lido.movimento : "Não reconhecido: " + msg.getSubject());
+    });
+  });
+}

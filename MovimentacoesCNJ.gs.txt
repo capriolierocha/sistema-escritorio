@@ -217,7 +217,8 @@ function cnjLerChaves_() {
     var vals = aba.getRange(2, 1, ultima - 1, 2).getValues();
     for (var i = 0; i < vals.length; i++) {
       chaves[vals[i][0]] = true;
-      processosComDados[String(vals[i][1])] = true;
+      // e-mails de push não contam: a 1ª consulta ao DataJud ainda deve marcar o histórico antigo como visto
+      if (String(vals[i][0]).indexOf("email:") !== 0) processosComDados[String(vals[i][1])] = true;
     }
   }
   return { aba: aba, chaves: chaves, processosComDados: processosComDados };
@@ -474,7 +475,7 @@ function enviarResumoDiario() {
   if (novidades.length) {
     html += "<h3>Movimentações novas do CNJ (" + novidades.length + ")</h3><ul>";
     novidades.slice(0, 50).forEach(function (n) {
-      html += "<li>" + (n.relevante ? "<b style='color:#b91c1c'>[" + esc(n.tipo) + "]</b> " : "") + br(n.dataHora) + " · " + esc(nomeProc(n.idProcesso)) + " · " + esc(n.movimento) + "</li>";
+      html += "<li>" + (n.relevante ? "<b style='color:#b91c1c'>[" + esc(n.tipo) + "]</b> " : "") + br(n.dataHora) + " · " + esc(n.idProcesso ? nomeProc(n.idProcesso) : n.numero + " (não cadastrado)") + " · " + esc(n.movimento) + "</li>";
     });
     html += "</ul>";
   }

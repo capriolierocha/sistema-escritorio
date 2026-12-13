@@ -85,10 +85,12 @@ function cnjDesenharNovidades() {
       <div>
         ${n.relevante ? `<span class="cnj-etiqueta">${cnjEsc(n.tipo)}</span>` : ""}<b>${cnjEsc(n.movimento)}</b>
         ${n.complementos ? `<span class="cnj-sub"> · ${cnjEsc(n.complementos)}</span>` : ""}
-        <div class="cnj-sub">${cnjDataBR(n.dataHora)} · <a href="#" onclick="clicarProcessoDashboard('${cnjEsc(n.idProcesso)}'); return false;">${cnjEsc(cnjNomeProcesso(n.idProcesso))}</a>${n.orgao ? " · " + cnjEsc(n.orgao) : ""}</div>
+        <div class="cnj-sub">${cnjDataBR(n.dataHora)} · ${n.idProcesso
+          ? `<a href="#" onclick="clicarProcessoDashboard('${cnjEsc(n.idProcesso)}'); return false;">${cnjEsc(cnjNomeProcesso(n.idProcesso))}</a>`
+          : `${cnjEsc(n.numero)} <b style="color:#b45309">(processo não cadastrado)</b>`}${n.orgao ? " · " + cnjEsc(n.orgao) : ""} · ${String(n.chave).indexOf("email:") === 0 ? "📧 " + cnjEsc(n.grau) : "DataJud"}</div>
       </div>
       <div class="cnj-botoes">
-        <button onclick="cnjCriarPrazo('${cnjEsc(n.idProcesso)}', '${cnjEsc(n.chave)}')" title="Abre o processo com o formulário de prazo preenchido">+ Prazo</button>
+        ${n.idProcesso ? `<button onclick="cnjCriarPrazo('${cnjEsc(n.idProcesso)}', '${cnjEsc(n.chave)}')" title="Abre o processo com o formulário de prazo preenchido">+ Prazo</button>` : ""}
         <button class="cnj-btn-cinza" onclick="cnjMarcarVisto('${cnjEsc(n.chave)}')">Já vi</button>
       </div>
     </div>`).join("");
@@ -96,11 +98,11 @@ function cnjDesenharNovidades() {
   alvo.innerHTML = `
     <div class="cnj-caixa">
       <div class="cnj-topo">
-        <span class="cnj-titulo">📡 NOVIDADES DOS PROCESSOS (CNJ) · ${cnjNovidades.length} nova(s)${relevantes ? `, <span style="color:#dc2626">${relevantes} importante(s)</span>` : ""}</span>
+        <span class="cnj-titulo">📡 NOVIDADES DOS PROCESSOS · ${cnjNovidades.length} nova(s)${relevantes ? `, <span style="color:#dc2626">${relevantes} importante(s)</span>` : ""}</span>
         ${cnjNovidades.length ? `<button class="cnj-btn cnj-btn-cinza" onclick="cnjMarcarTodos('')">Marcar todas como vistas</button>` : ""}
       </div>
       <div class="cnj-lista">${itens}</div>
-      <div class="cnj-sub" style="margin-top:8px;">Fonte: DataJud (CNJ). Pode ter alguns dias de atraso e não mostra processos em segredo de justiça. Confira sempre as intimações oficiais.</div>
+      <div class="cnj-sub" style="margin-top:8px;">Fontes: e-mails dos tribunais (📧, quase no mesmo dia) e DataJud do CNJ (pode ter semanas de atraso e não mostra processos em segredo de justiça). Confira sempre as intimações oficiais.</div>
     </div>`;
 }
 
@@ -191,7 +193,7 @@ function cnjDesenharAndamentosProcesso(idProcesso, r) {
   alvo.innerHTML = `
     <div class="cnj-caixa" style="margin-top: 25px;">
       <div class="cnj-topo">
-        <span class="cnj-titulo">📡 MOVIMENTAÇÕES DO CNJ (DataJud)${naoVistos ? ` · ${naoVistos} nova(s)` : ""}</span>
+        <span class="cnj-titulo">📡 MOVIMENTAÇÕES AUTOMÁTICAS (DataJud e e-mails)${naoVistos ? ` · ${naoVistos} nova(s)` : ""}</span>
         <span class="cnj-botoes">
           ${naoVistos ? `<button class="cnj-btn cnj-btn-cinza" onclick="cnjMarcarTodos('${cnjEsc(idProcesso)}')">Marcar todas como vistas</button>` : ""}
           <button class="cnj-btn" id="cnj_btn_atualizar" onclick="cnjAtualizarAgora('${cnjEsc(idProcesso)}')">🔄 Atualizar agora</button>

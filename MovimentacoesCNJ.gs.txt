@@ -555,3 +555,23 @@ function diagnosticoCNJ() {
   var teste = getAndamentosCNJ(Object.keys(porProcesso)[0]);
   Logger.log("Teste da tela: " + teste.andamentos.length + " movimentações seriam mostradas para o processo " + Object.keys(porProcesso)[0]);
 }
+
+// Confere um processo direto no DataJud e mostra o que o CNJ tem dele.
+// Uso: troque o número abaixo, escolha verificarProcessoCNJ e clique em Executar.
+function verificarProcessoCNJ(numero) {
+  numero = numero || "5042264-18.2026.4.04.7200";
+  var num = cnjLerNumero(numero);
+  if (num.erro) { Logger.log("Número inválido: " + num.erro); return; }
+  Logger.log("Número " + num.formatado + " -> consultando o índice " + num.indice + " do DataJud");
+  var r = cnjConsultarDataJud_(num.limpo, num.indice);
+  if (!r.ok) { Logger.log("Erro: " + r.erro); return; }
+  if (!r.registros.length) { Logger.log("O DataJud ainda NÃO tem este processo (o tribunal não enviou os dados)."); return; }
+  r.registros.forEach(function (reg) {
+    var movs = (reg.movimentos || []).map(function (m) { return cnjDataHora_(m.dataHora); }).filter(Boolean).sort();
+    Logger.log("Grau " + reg.grau + " | sistema " + ((reg.sistema && reg.sistema.nome) || "?") +
+      " | última atualização no DataJud: " + cnjDataHora_(reg.dataHoraUltimaAtualizacao) +
+      " | movimentações: " + movs.length + (movs.length ? " (de " + movs[0] + " a " + movs[movs.length - 1] + ")" : ""));
+  });
+  var ids = getProcessos().filter(function (p) { return String(p.numero).replace(/\D/g, "") === num.limpo; });
+  Logger.log(ids.length ? "Na aba PROCESSOS: ID " + ids[0].id + ", status " + ids[0].status : "Este número NÃO foi encontrado na aba PROCESSOS (confira como está digitado).");
+}

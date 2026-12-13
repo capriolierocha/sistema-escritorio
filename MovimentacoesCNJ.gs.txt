@@ -29,7 +29,7 @@ var CNJ_URL = "https://api-publica.datajud.cnj.jus.br";
 // Chave pública publicada pelo CNJ na wiki do DataJud (https://datajud-wiki.cnj.jus.br/api-publica/acesso).
 // O CNJ pode trocá-la. Se trocar, NÃO precisa mexer no código: no editor, vá em
 // Configurações do projeto (engrenagem) > Propriedades do script > adicione DATAJUD_API_KEY com a chave nova.
-var CNJ_CHAVE_PADRAO = "cDZHYzlZa0JadVREZDJCendQbXY6SkJlTzNjLV9TRENyQk1RdnFKZGRQdw==";
+var CNJ_CHAVE_PADRAO = "TXpyMllLSUJIOW84aDU4bldtY2M6ZnQxaTN0WkxRcENaanQzWU9aRGw2dw==";
 
 var CNJ_HORAS_ENTRE_CONSULTAS = 20;   // cada processo é consultado no máximo 1 vez a cada 20 h
 var CNJ_PAUSA_MS = 1500;              // pausa entre consultas, para não sobrecarregar o CNJ

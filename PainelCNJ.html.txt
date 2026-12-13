@@ -68,7 +68,10 @@ function cnjCarregarNovidades() {
   const alvo = document.getElementById("cnj_painel_novidades");
   if (!alvo) return;
   google.script.run
-    .withSuccessHandler(lista => { cnjNovidades = lista || []; cnjDesenharNovidades(); })
+    .withSuccessHandler(lista => {
+      if (lista === null) { alvo.innerHTML = `<div class="cnj-caixa"><div class="cnj-aviso">⚠️ As novidades não puderam ser lidas. Rode a função diagnosticoCNJ no editor do Apps Script.</div></div>`; return; }
+      cnjNovidades = lista; cnjDesenharNovidades();
+    })
     .withFailureHandler(e => { alvo.innerHTML = `<div class="cnj-caixa"><div class="cnj-aviso">Não foi possível carregar as novidades do CNJ: ${cnjEsc(e.message)}</div></div>`; })
     .getNovidadesCNJ();
 }
@@ -156,7 +159,10 @@ function cnjCarregarAndamentosProcesso(idProcesso) {
   if (!alvo) return;
   alvo.innerHTML = `<div class="cnj-caixa"><div class="cnj-aviso">Carregando movimentações do CNJ...</div></div>`;
   google.script.run
-    .withSuccessHandler(r => cnjDesenharAndamentosProcesso(idProcesso, r))
+    .withSuccessHandler(r => {
+      if (!r) { alvo.innerHTML = `<div class="cnj-caixa"><div class="cnj-aviso">⚠️ As movimentações não puderam ser lidas. Rode a função diagnosticoCNJ no editor do Apps Script.</div></div>`; return; }
+      cnjDesenharAndamentosProcesso(idProcesso, r);
+    })
     .withFailureHandler(e => { alvo.innerHTML = `<div class="cnj-caixa"><div class="cnj-aviso">Erro: ${cnjEsc(e.message)}</div></div>`; })
     .getAndamentosCNJ(idProcesso);
 }

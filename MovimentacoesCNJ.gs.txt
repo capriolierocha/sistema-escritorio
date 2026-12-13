@@ -190,7 +190,7 @@ function cnjLerControle_() {
   var dados = aba.getDataRange().getValues();
   var mapa = {};
   for (var i = 1; i < dados.length; i++) {
-    mapa[String(dados[i][0]).replace("'", "").trim()] = { linha: i + 1, ultima: dados[i][2] };
+    mapa[String(dados[i][0]).replace("'", "").trim()] = { linha: i + 1, ultima: cnjTexto_(dados[i][2]) };
   }
   return { aba: aba, mapa: mapa };
 }
@@ -346,10 +346,18 @@ function atualizarProcessoCNJAgora(idProcesso) {
   }
 }
 
+// A tela do Google NÃO aceita receber datas (Date): se a planilha converter alguma célula em data,
+// a resposta inteira chega vazia. Por isso tudo vira texto antes de ir para a tela.
+function cnjTexto_(v) {
+  if (Object.prototype.toString.call(v) === "[object Date]") return Utilities.formatDate(v, "America/Sao_Paulo", "yyyy-MM-dd HH:mm");
+  return (v === null || v === undefined) ? "" : String(v);
+}
+
 function cnjLinhaParaObjeto_(r, linha) {
+  var t = r.map(cnjTexto_);
   return {
-    linha: linha, chave: r[0], idProcesso: String(r[1]), numero: r[2], dataHora: r[3], grau: r[4], movimento: r[6],
-    complementos: r[7], orgao: r[8], tipo: r[9], relevante: r[10] === "Sim", visto: r[11] === "Sim"
+    linha: linha, chave: t[0], idProcesso: t[1].replace("'", "").trim(), numero: t[2], dataHora: t[3], grau: t[4], movimento: t[6],
+    complementos: t[7], orgao: t[8], tipo: t[9], relevante: t[10] === "Sim", visto: t[11] === "Sim"
   };
 }
 
@@ -378,7 +386,7 @@ function getAndamentosCNJ(idProcesso) {
   if (aba && aba.getLastRow() > 1) {
     var vals = aba.getRange(2, 1, aba.getLastRow() - 1, CNJ_CABECALHO_ANDAMENTOS.length).getValues();
     for (var i = 0; i < vals.length; i++) {
-      if (String(vals[i][1]) === id) lista.push(cnjLinhaParaObjeto_(vals[i], i + 2));
+      if (cnjTexto_(vals[i][1]).replace("'", "").trim() === id) lista.push(cnjLinhaParaObjeto_(vals[i], i + 2));
     }
   }
   lista.sort(function (a, b) { return a.dataHora < b.dataHora ? 1 : -1; });
@@ -387,7 +395,7 @@ function getAndamentosCNJ(idProcesso) {
   if (ctrl) {
     var c = ctrl.getDataRange().getValues();
     for (var j = 1; j < c.length; j++) {
-      if (String(c[j][0]).replace("'", "").trim() === id) { situacao = { ultima: c[j][2], resultado: c[j][3] }; break; }
+      if (String(c[j][0]).replace("'", "").trim() === id) { situacao = { ultima: cnjTexto_(c[j][2]), resultado: cnjTexto_(c[j][3]) }; break; }
     }
   }
   return { andamentos: lista, situacao: situacao };
@@ -521,4 +529,29 @@ function testarConexoes() {
   // Número CNJ: autoteste da conferência do dígito verificador
   var t = cnjLerNumero("0000001-39.2024.8.26.0100");
   Logger.log("Conferência do número CNJ: " + (t.erro ? "ERRO " + t.erro : "OK (" + t.formatado + " -> " + t.tribunal + ")"));
+}
+
+// ---------------------------------------------------------------------
+// 10. DIAGNÓSTICO (rodar pelo editor se algo não aparecer na tela)
+// ---------------------------------------------------------------------
+function diagnosticoCNJ() {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName(CNJ_ABA_ANDAMENTOS);
+  if (!aba || aba.getLastRow() < 2) { Logger.log("A aba ANDAMENTOS_CNJ está vazia."); return; }
+  var vals = aba.getRange(2, 1, aba.getLastRow() - 1, CNJ_CABECALHO_ANDAMENTOS.length).getValues();
+  var porProcesso = {}, naoVistas = 0, datas = 0;
+  vals.forEach(function (r) {
+    var id = cnjTexto_(r[1]);
+    porProcesso[id] = (porProcesso[id] || 0) + 1;
+    if (r[11] !== "Sim") naoVistas++;
+    r.forEach(function (v) { if (Object.prototype.toString.call(v) === "[object Date]") datas++; });
+  });
+  Logger.log("Movimentações gravadas: " + vals.length + " | não vistas (aparecem em Novidades): " + naoVistas);
+  Logger.log("Por processo (ID: quantidade): " + JSON.stringify(porProcesso));
+  Logger.log("Células que a planilha transformou em data: " + datas + (datas ? " (eram a causa da tela vazia; já corrigido)" : ""));
+  var ids = getProcessos().map(function (p) { return cnjTexto_(p.id).replace("'", "").trim(); });
+  Object.keys(porProcesso).forEach(function (id) {
+    Logger.log("Processo " + id + ": " + (ids.indexOf(id) !== -1 ? "encontrado na aba PROCESSOS" : "NÃO encontrado na aba PROCESSOS"));
+  });
+  var teste = getAndamentosCNJ(Object.keys(porProcesso)[0]);
+  Logger.log("Teste da tela: " + teste.andamentos.length + " movimentações seriam mostradas para o processo " + Object.keys(porProcesso)[0]);
 }

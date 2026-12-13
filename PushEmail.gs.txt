@@ -15,7 +15,8 @@
 var PUSH_FONTES = [
   {
     nome: "Projudi TJPR",
-    busca: 'from:projudisistema@tjpr.jus.br',
+    // o 2º termo também acha e-mails encaminhados à mão (o endereço do Projudi fica no texto)
+    busca: '{from:projudisistema@tjpr.jus.br "projudisistema@tjpr.jus.br"}',
     ler: pushLerProjudi_
   }
 ];

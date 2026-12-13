@@ -1,0 +1,524 @@
+// =====================================================================
+// BUSCA AUTOMÁTICA DE MOVIMENTAÇÕES PROCESSUAIS (API pública do DataJud / CNJ)
+// =====================================================================
+// Ideia adaptada do sistema Rito (licença MIT): consulta o DataJud, grava só as movimentações
+// novas e destaca as que costumam exigir ação (sentença, decisão, citação, intimação...).
+//
+// Abas criadas automaticamente na planilha (não precisa criar à mão):
+//   ANDAMENTOS_CNJ -> uma linha por movimentação vinda do CNJ
+//   CNJ_CONTROLE   -> quando cada processo foi consultado pela última vez e o resultado
+//
+// Funções para rodar pelo editor do Apps Script (menu "Executar"):
+//   testarConexoes()   -> confere se o Google consegue falar com o DataJud e com o DJEN
+//   instalarRotinas()  -> liga a consulta automática (a cada 2 horas) e o e-mail diário (7h)
+//   rotinaMovimentacoesCNJ() -> roda a consulta agora, sem esperar o horário
+//
+// Avisos importantes:
+//  - O DataJud não é em tempo real: os tribunais enviam os dados de tempos em tempos.
+//    Use como reforço; não substitui a conferência das intimações oficiais.
+//  - Processos em segredo de justiça não aparecem.
+//  - Termos de uso do CNJ: uso para fins legais e não comerciais.
+// =====================================================================
+
+var CNJ_ABA_ANDAMENTOS = "ANDAMENTOS_CNJ";
+var CNJ_ABA_CONTROLE = "CNJ_CONTROLE";
+var CNJ_CABECALHO_ANDAMENTOS = ["Chave", "ID_Processo", "Numero_Processo", "Data_Hora", "Grau", "Codigo", "Movimento", "Complementos", "Orgao", "Tipo", "Relevante", "Visto", "Gravado_Em"];
+var CNJ_CABECALHO_CONTROLE = ["ID_Processo", "Numero_Processo", "Ultima_Consulta", "Resultado", "Total_Movimentos"];
+
+var CNJ_URL = "https://api-publica.datajud.cnj.jus.br";
+// Chave pública publicada pelo CNJ na wiki do DataJud (https://datajud-wiki.cnj.jus.br/api-publica/acesso).
+// O CNJ pode trocá-la. Se trocar, NÃO precisa mexer no código: no editor, vá em
+// Configurações do projeto (engrenagem) > Propriedades do script > adicione DATAJUD_API_KEY com a chave nova.
+var CNJ_CHAVE_PADRAO = "TXpyMllLSUJIOW84aDU4bldtY2M6ZnQxaTN0WkxRcENaanQzWU9aRGw2dw==";
+
+var CNJ_HORAS_ENTRE_CONSULTAS = 20;   // cada processo é consultado no máximo 1 vez a cada 20 h
+var CNJ_PAUSA_MS = 1500;              // pausa entre consultas, para não sobrecarregar o CNJ
+var CNJ_TEMPO_MAXIMO_MS = 4.5 * 60 * 1000; // o Google corta execuções com 6 min; paramos antes
+var CNJ_DIAS_NOVAS_NA_PRIMEIRA = 7;   // na 1ª consulta de um processo, só os últimos 7 dias entram como novidade
+
+function cnjChaveApi_() {
+  return PropertiesService.getScriptProperties().getProperty("DATAJUD_API_KEY") || CNJ_CHAVE_PADRAO;
+}
+
+// ---------------------------------------------------------------------
+// 1. NÚMERO CNJ: confere o dígito verificador e descobre o tribunal
+// ---------------------------------------------------------------------
+var CNJ_UFS = ["AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI",
+  "RJ", "RN", "RS", "RO", "RR", "SC", "SE", "SP", "TO"];
+
+function cnjResto97_(textoNumerico) {
+  var resto = 0;
+  for (var i = 0; i < textoNumerico.length; i++) {
+    resto = (resto * 10 + Number(textoNumerico.charAt(i))) % 97;
+  }
+  return resto;
+}
+
+function cnjIndiceDataJud_(segmento, tr) {
+  var t = Number(tr);
+  var uf = CNJ_UFS[t - 1];
+  switch (Number(segmento)) {
+    case 3: return "stj";
+    case 4: return (t >= 1 && t <= 6) ? "trf" + t : null;
+    case 5: return t === 0 ? "tst" : (t >= 1 && t <= 24 ? "trt" + t : null);
+    case 6: return t === 0 ? "tse" : (uf ? (uf === "DF" ? "tre-dft" : "tre-" + uf.toLowerCase()) : null);
+    case 7: return "stm";
+    case 8: return uf ? (uf === "DF" ? "tjdft" : "tj" + uf.toLowerCase()) : null;
+    case 9: return ({ 13: "tjmmg", 21: "tjmrs", 26: "tjmsp" })[t] || null;
+    default: return null; // STF e CNJ não estão na API pública
+  }
+}
+
+// Lê um número de processo (com ou sem pontuação). Devolve as partes ou { erro: "..." }.
+function cnjLerNumero(entrada) {
+  var d = String(entrada || "").replace(/\D/g, "");
+  if (d.length !== 20) return { erro: "O número precisa ter 20 dígitos (formato 0000000-00.0000.0.00.0000)." };
+  var n = d.slice(0, 7), dv = d.slice(7, 9), ano = d.slice(9, 13), j = d.slice(13, 14), tr = d.slice(14, 16), origem = d.slice(16, 20);
+  var esperado = String(98 - cnjResto97_(n + ano + j + tr + origem + "00"));
+  if (esperado.length < 2) esperado = "0" + esperado;
+  if (esperado !== dv) return { erro: "O dígito verificador não confere. Confira se o número foi digitado certo." };
+  var indice = cnjIndiceDataJud_(j, tr);
+  return {
+    limpo: d,
+    formatado: n + "-" + dv + "." + ano + "." + j + "." + tr + "." + origem,
+    segmento: Number(j),
+    indice: indice,
+    tribunal: indice ? indice.toUpperCase() : null
+  };
+}
+
+// ---------------------------------------------------------------------
+// 2. CONSULTA AO DATAJUD
+// ---------------------------------------------------------------------
+function cnjConsultarDataJud_(numeroLimpo, indice) {
+  var resp;
+  try {
+    resp = UrlFetchApp.fetch(CNJ_URL + "/api_publica_" + indice + "/_search", {
+      method: "post",
+      contentType: "application/json",
+      headers: { Authorization: "APIKey " + cnjChaveApi_() },
+      payload: JSON.stringify({ query: { match: { numeroProcesso: numeroLimpo } }, size: 10 }),
+      muteHttpExceptions: true
+    });
+  } catch (e) {
+    return { ok: false, temporario: true, erro: "DataJud fora do ar ou lento (" + e.message + ")." };
+  }
+  var status = resp.getResponseCode();
+  if (status === 401 || status === 403) {
+    return { ok: false, temporario: false, erro: "O DataJud recusou a chave de acesso. Confira a chave vigente na wiki do DataJud e atualize DATAJUD_API_KEY nas Propriedades do script." };
+  }
+  if (status === 429) return { ok: false, temporario: true, erro: "DataJud pediu para esperar (limite de consultas)." };
+  var json;
+  try { json = JSON.parse(resp.getContentText()); } catch (e) {
+    return { ok: false, temporario: true, erro: "Resposta inesperada do DataJud (HTTP " + status + ")." };
+  }
+  if (status !== 200 || json.error) return { ok: false, temporario: true, erro: "DataJud com erro temporário (HTTP " + status + ")." };
+  var registros = ((json.hits && json.hits.hits) || []).map(function (h) { return h._source; }).filter(Boolean);
+  // Resposta incompleta sem resultado NÃO quer dizer que o processo não existe
+  var falhou = json.timed_out || (json._shards && json._shards.failed > 0);
+  if (!registros.length && falhou) return { ok: false, temporario: true, erro: "DataJud respondeu incompleto; tentaremos de novo." };
+  return { ok: true, registros: registros };
+}
+
+// "2026-06-08T14:55:23.378Z" ou "20181029000000" -> "2026-06-08 11:55" (horário de Brasília)
+function cnjDataHora_(v) {
+  if (!v) return "";
+  var s = String(v);
+  var c = s.match(/^(\d{4})(\d{2})(\d{2})(\d{2})?(\d{2})?(\d{2})?$/);
+  var d = c ? new Date(c[1] + "-" + c[2] + "-" + c[3] + "T" + (c[4] || "00") + ":" + (c[5] || "00") + ":" + (c[6] || "00") + "-03:00") : new Date(s);
+  if (isNaN(d.getTime())) return "";
+  return Utilities.formatDate(d, "America/Sao_Paulo", "yyyy-MM-dd HH:mm");
+}
+
+// ---------------------------------------------------------------------
+// 3. DESTAQUE DO QUE IMPORTA (adaptado do Rito)
+// ---------------------------------------------------------------------
+var CNJ_GRUPOS = [
+  { tipo: "Trânsito em julgado", re: /transito em julgado/ },
+  { tipo: "Sentença", re: /^(sentenca|julgamento|procedencia|improcedencia|extincao|homologacao)/ },
+  { tipo: "Acórdão", re: /acordao/ },
+  { tipo: "Decisão", re: /^(decisao|concessao|nao concessao|deferimento|indeferimento|antecipacao de tutela|liminar)/ },
+  { tipo: "Citação", re: /citacao/ },
+  { tipo: "Intimação", re: /intimacao|notificacao|publicacao|disponibilizacao no diario/ },
+  { tipo: "Despacho", re: /^despacho/ },
+  { tipo: "Audiência", re: /^audiencia/ },
+  { tipo: "Decurso de prazo", re: /decurso de prazo/ },
+  { tipo: "Baixa/Arquivamento", re: /^(baixa definitiva|arquivamento definitivo)/ }
+];
+
+function cnjSemAcento_(s) {
+  return String(s || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+}
+
+function cnjClassificar_(nome, complementosTexto) {
+  var n = cnjSemAcento_(nome);
+  for (var i = 0; i < CNJ_GRUPOS.length; i++) {
+    var g = CNJ_GRUPOS[i];
+    if (!g.re.test(n)) continue;
+    // audiência só interessa quando foi marcada ou remarcada
+    if (g.tipo === "Audiência" && !/designada|redesignada/.test(cnjSemAcento_(complementosTexto))) return { relevante: false, tipo: "" };
+    return { relevante: true, tipo: g.tipo };
+  }
+  return { relevante: false, tipo: "" };
+}
+
+// "Impressão digital" da movimentação, para nunca gravar a mesma duas vezes
+function cnjChaveMov_(numeroLimpo, grau, dataHora, codigo, nome, complementos) {
+  var bruto = [numeroLimpo, grau || "", dataHora, codigo === null || codigo === undefined ? "" : codigo, nome, complementos].join("|");
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bruto, Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { return ("0" + (b & 0xff).toString(16)).slice(-2); }).join("").slice(0, 32);
+}
+
+// ---------------------------------------------------------------------
+// 4. ABAS DA PLANILHA
+// ---------------------------------------------------------------------
+function cnjAba_(nome, cabecalho) {
+  var ss = SpreadsheetApp.openById(ID_PLANILHA);
+  var aba = ss.getSheetByName(nome);
+  if (!aba) {
+    aba = ss.insertSheet(nome);
+    aba.getRange(1, 1, 1, cabecalho.length).setValues([cabecalho]).setFontWeight("bold");
+    aba.setFrozenRows(1);
+    // tudo como texto puro: evita a planilha transformar datas e códigos sozinha
+    aba.getRange(1, 1, aba.getMaxRows(), cabecalho.length).setNumberFormat("@");
+  }
+  return aba;
+}
+
+function cnjLerControle_() {
+  var aba = cnjAba_(CNJ_ABA_CONTROLE, CNJ_CABECALHO_CONTROLE);
+  var dados = aba.getDataRange().getValues();
+  var mapa = {};
+  for (var i = 1; i < dados.length; i++) {
+    mapa[String(dados[i][0]).replace("'", "").trim()] = { linha: i + 1, ultima: dados[i][2] };
+  }
+  return { aba: aba, mapa: mapa };
+}
+
+function cnjGravarControle_(controle, idProcesso, numero, resultado, total) {
+  var agora = Utilities.formatDate(new Date(), "America/Sao_Paulo", "yyyy-MM-dd HH:mm");
+  var linhaValores = [[String(idProcesso), numero, agora, resultado, String(total)]];
+  var item = controle.mapa[idProcesso];
+  if (item) {
+    controle.aba.getRange(item.linha, 1, 1, 5).setValues(linhaValores);
+    item.ultima = agora;
+  } else {
+    controle.aba.appendRow(linhaValores[0]);
+    controle.mapa[idProcesso] = { linha: controle.aba.getLastRow(), ultima: agora };
+  }
+}
+
+// Lê o que já foi gravado: conjunto de chaves e quais processos já tiveram consulta
+function cnjLerChaves_() {
+  var aba = cnjAba_(CNJ_ABA_ANDAMENTOS, CNJ_CABECALHO_ANDAMENTOS);
+  var ultima = aba.getLastRow();
+  var chaves = {}, processosComDados = {};
+  if (ultima > 1) {
+    var vals = aba.getRange(2, 1, ultima - 1, 2).getValues();
+    for (var i = 0; i < vals.length; i++) {
+      chaves[vals[i][0]] = true;
+      processosComDados[String(vals[i][1])] = true;
+    }
+  }
+  return { aba: aba, chaves: chaves, processosComDados: processosComDados };
+}
+
+function cnjListarProcessosAtivos_() {
+  return getProcessos()
+    .map(function (p) { p.id = String(p.id).replace("'", "").trim(); return p; })
+    .filter(function (p) { return p.status === "Ativo" && p.numero; });
+}
+
+// ---------------------------------------------------------------------
+// 5. SINCRONIZAR UM PROCESSO
+// ---------------------------------------------------------------------
+function cnjSincronizar_(p, estado) {
+  var num = cnjLerNumero(p.numero);
+  if (num.erro) {
+    cnjGravarControle_(estado.controle, p.id, p.numero, "Número inválido: " + num.erro, 0);
+    return { ok: false, erro: num.erro, temporario: false };
+  }
+  if (!num.indice) {
+    cnjGravarControle_(estado.controle, p.id, p.numero, "Tribunal fora da API pública do DataJud", 0);
+    return { ok: false, erro: "Este tribunal não está na API pública do DataJud.", temporario: false };
+  }
+  var r = cnjConsultarDataJud_(num.limpo, num.indice);
+  if (!r.ok) {
+    cnjGravarControle_(estado.controle, p.id, num.formatado, "Erro: " + r.erro, 0);
+    return r;
+  }
+  if (!r.registros.length) {
+    cnjGravarControle_(estado.controle, p.id, num.formatado, "Não encontrado no DataJud", 0);
+    return { ok: true, encontrado: false, novas: 0, relevantes: 0 };
+  }
+
+  var primeira = !estado.chaves.processosComDados[p.id];
+  var limitePrimeira = Utilities.formatDate(new Date(Date.now() - CNJ_DIAS_NOVAS_NA_PRIMEIRA * 86400000), "America/Sao_Paulo", "yyyy-MM-dd");
+  var agora = Utilities.formatDate(new Date(), "America/Sao_Paulo", "yyyy-MM-dd HH:mm");
+  var novasLinhas = [], relevantes = 0, total = 0;
+
+  r.registros.forEach(function (reg) {
+    (reg.movimentos || []).forEach(function (m) {
+      var dataHora = cnjDataHora_(m && m.dataHora);
+      if (!dataHora || !m.nome) return;
+      total++;
+      var comp = (m.complementosTabelados || []).map(function (c) {
+        return [c.nome, c.descricao].filter(Boolean).join(": ");
+      }).join("; ");
+      var codigo = (typeof m.codigo === "number") ? m.codigo : "";
+      var chave = cnjChaveMov_(num.limpo, reg.grau, dataHora, codigo, m.nome, comp);
+      if (estado.chaves.chaves[chave]) return;
+      estado.chaves.chaves[chave] = true;
+      var cls = cnjClassificar_(m.nome, comp);
+      var visto = (primeira && dataHora.slice(0, 10) < limitePrimeira) ? "Sim" : "";
+      if (cls.relevante && !visto) relevantes++;
+      novasLinhas.push([chave, p.id, num.formatado, dataHora, reg.grau || "", String(codigo), String(m.nome).slice(0, 300),
+        comp.slice(0, 500), (m.orgaoJulgador && m.orgaoJulgador.nome) || "", cls.tipo, cls.relevante ? "Sim" : "", visto, agora]);
+    });
+  });
+
+  if (novasLinhas.length) {
+    novasLinhas.sort(function (a, b) { return a[3] < b[3] ? -1 : 1; });
+    var aba = estado.chaves.aba;
+    aba.getRange(aba.getLastRow() + 1, 1, novasLinhas.length, CNJ_CABECALHO_ANDAMENTOS.length).setNumberFormat("@").setValues(novasLinhas);
+    estado.chaves.processosComDados[p.id] = true;
+  }
+  var novas = novasLinhas.filter(function (l) { return !l[11]; }).length;
+  cnjGravarControle_(estado.controle, p.id, num.formatado, "OK" + (novas ? " (" + novas + " novas)" : ""), total);
+  return { ok: true, encontrado: true, novas: novas, relevantes: relevantes };
+}
+
+// ---------------------------------------------------------------------
+// 6. ROTINA AUTOMÁTICA (roda sozinha a cada 2 horas depois de instalarRotinas)
+// ---------------------------------------------------------------------
+function rotinaMovimentacoesCNJ() {
+  var trava = LockService.getScriptLock();
+  if (!trava.tryLock(1000)) return; // já tem uma rodada em andamento
+  try {
+    var inicio = Date.now();
+    var estado = { controle: cnjLerControle_(), chaves: cnjLerChaves_() };
+    var limite = Date.now() - CNJ_HORAS_ENTRE_CONSULTAS * 3600000;
+    var processos = cnjListarProcessosAtivos_();
+    // quem foi consultado há mais tempo vai primeiro
+    var fila = processos.filter(function (p) {
+      var c = estado.controle.mapa[p.id];
+      if (!c || !c.ultima) return true;
+      var t = new Date(String(c.ultima).replace(" ", "T") + ":00-03:00").getTime();
+      return isNaN(t) || t < limite;
+    }).sort(function (a, b) {
+      var ca = estado.controle.mapa[a.id], cb = estado.controle.mapa[b.id];
+      return String(ca ? ca.ultima : "") < String(cb ? cb.ultima : "") ? -1 : 1;
+    });
+    var feitos = 0, novas = 0;
+    for (var i = 0; i < fila.length; i++) {
+      if (Date.now() - inicio > CNJ_TEMPO_MAXIMO_MS) break; // o resto fica para a próxima rodada
+      var r = cnjSincronizar_(fila[i], estado);
+      if (r.novas) novas += r.novas;
+      feitos++;
+      Utilities.sleep(CNJ_PAUSA_MS);
+    }
+    Logger.log("Rotina CNJ: " + feitos + " de " + fila.length + " processos consultados, " + novas + " movimentações novas.");
+  } finally {
+    trava.releaseLock();
+  }
+}
+
+// ---------------------------------------------------------------------
+// 7. FUNÇÕES CHAMADAS PELA TELA (PainelCNJ.html)
+// ---------------------------------------------------------------------
+
+// Botão "Atualizar agora" na tela do processo
+function atualizarProcessoCNJAgora(idProcesso) {
+  var trava = LockService.getScriptLock();
+  if (!trava.tryLock(30000)) return { ok: false, erro: "Uma consulta automática está rodando. Tente de novo em 1 minuto." };
+  try {
+    var id = String(idProcesso).replace("'", "").trim();
+    var p = getProcessos().map(function (x) { x.id = String(x.id).replace("'", "").trim(); return x; })
+      .filter(function (x) { return x.id === id; })[0];
+    if (!p) return { ok: false, erro: "Processo não encontrado." };
+    if (!p.numero) return { ok: false, erro: "Este processo não tem número cadastrado." };
+    var estado = { controle: cnjLerControle_(), chaves: cnjLerChaves_() };
+    return cnjSincronizar_(p, estado);
+  } catch (e) {
+    return { ok: false, erro: e.message };
+  } finally {
+    trava.releaseLock();
+  }
+}
+
+function cnjLinhaParaObjeto_(r, linha) {
+  return {
+    linha: linha, chave: r[0], idProcesso: String(r[1]), numero: r[2], dataHora: r[3], grau: r[4], movimento: r[6],
+    complementos: r[7], orgao: r[8], tipo: r[9], relevante: r[10] === "Sim", visto: r[11] === "Sim"
+  };
+}
+
+// Novidades ainda não vistas, para o Painel de controle (mais recentes primeiro)
+function getNovidadesCNJ() {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName(CNJ_ABA_ANDAMENTOS);
+  if (!aba || aba.getLastRow() < 2) return [];
+  var vals = aba.getRange(2, 1, aba.getLastRow() - 1, CNJ_CABECALHO_ANDAMENTOS.length).getValues();
+  var lista = [];
+  for (var i = 0; i < vals.length; i++) {
+    if (vals[i][11] !== "Sim") lista.push(cnjLinhaParaObjeto_(vals[i], i + 2));
+  }
+  lista.sort(function (a, b) {
+    if (a.relevante !== b.relevante) return a.relevante ? -1 : 1;
+    return a.dataHora < b.dataHora ? 1 : -1;
+  });
+  return lista.slice(0, 200);
+}
+
+// Todas as movimentações do CNJ de um processo, mais a situação da última consulta
+function getAndamentosCNJ(idProcesso) {
+  var id = String(idProcesso).replace("'", "").trim();
+  var ss = SpreadsheetApp.openById(ID_PLANILHA);
+  var aba = ss.getSheetByName(CNJ_ABA_ANDAMENTOS);
+  var lista = [];
+  if (aba && aba.getLastRow() > 1) {
+    var vals = aba.getRange(2, 1, aba.getLastRow() - 1, CNJ_CABECALHO_ANDAMENTOS.length).getValues();
+    for (var i = 0; i < vals.length; i++) {
+      if (String(vals[i][1]) === id) lista.push(cnjLinhaParaObjeto_(vals[i], i + 2));
+    }
+  }
+  lista.sort(function (a, b) { return a.dataHora < b.dataHora ? 1 : -1; });
+  var situacao = null;
+  var ctrl = ss.getSheetByName(CNJ_ABA_CONTROLE);
+  if (ctrl) {
+    var c = ctrl.getDataRange().getValues();
+    for (var j = 1; j < c.length; j++) {
+      if (String(c[j][0]).replace("'", "").trim() === id) { situacao = { ultima: c[j][2], resultado: c[j][3] }; break; }
+    }
+  }
+  return { andamentos: lista, situacao: situacao };
+}
+
+// Botão "Já vi" (uma movimentação) — procura pela chave, porque linhas podem mudar de lugar
+function marcarAndamentoCNJVisto(chave) {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName(CNJ_ABA_ANDAMENTOS);
+  if (!aba || aba.getLastRow() < 2) return { ok: false };
+  var chaves = aba.getRange(2, 1, aba.getLastRow() - 1, 1).getValues();
+  for (var i = 0; i < chaves.length; i++) {
+    if (chaves[i][0] === chave) { aba.getRange(i + 2, 12).setValue("Sim"); return { ok: true }; }
+  }
+  return { ok: false };
+}
+
+// Botão "Marcar todas como vistas" (de um processo, ou de todos se idProcesso vier vazio)
+function marcarTodosCNJVistos(idProcesso) {
+  var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName(CNJ_ABA_ANDAMENTOS);
+  if (!aba || aba.getLastRow() < 2) return { ok: true, total: 0 };
+  var id = idProcesso ? String(idProcesso).replace("'", "").trim() : "";
+  var faixa = aba.getRange(2, 2, aba.getLastRow() - 1, 11); // colunas B (ID) a L (Visto)
+  var vals = faixa.getValues();
+  var total = 0;
+  for (var i = 0; i < vals.length; i++) {
+    if ((!id || String(vals[i][0]) === id) && vals[i][10] !== "Sim") { vals[i][10] = "Sim"; total++; }
+  }
+  var coluna = vals.map(function (v) { return [v[10]]; });
+  aba.getRange(2, 12, coluna.length, 1).setValues(coluna);
+  return { ok: true, total: total };
+}
+
+// Usado pelo cadastro de processo na tela
+function validarNumeroCnj(numero) {
+  return cnjLerNumero(numero);
+}
+
+// ---------------------------------------------------------------------
+// 8. E-MAIL DIÁRIO DE RESUMO
+// ---------------------------------------------------------------------
+// Destinatários: propriedade do script EMAILS_RESUMO (separados por vírgula).
+// Se não existir, vai para o e-mail da conta dona do script.
+function enviarResumoDiario() {
+  var tz = "America/Sao_Paulo";
+  var hoje = Utilities.formatDate(new Date(), tz, "yyyy-MM-dd");
+  var emSete = Utilities.formatDate(new Date(Date.now() + 7 * 86400000), tz, "yyyy-MM-dd");
+  var processos = {};
+  getProcessos().forEach(function (p) { processos[String(p.id).replace("'", "").trim()] = p; });
+  var nomeProc = function (id) {
+    var p = processos[String(id).replace("'", "").trim()];
+    return p ? (p.numero || id) + " (" + (p.cliente || "sem cliente") + ")" : id;
+  };
+
+  var novidades = getNovidadesCNJ();
+  var prazos = getTodasMovimentacoes().map(function (m) {
+    var d = m.prazo ? new Date(m.prazo) : null;
+    var dia = (d && !isNaN(d.getTime())) ? Utilities.formatDate(d, tz, "yyyy-MM-dd") : String(m.prazo).slice(0, 10);
+    return { dia: dia, texto: m.anotacao, proc: nomeProc(m.idProcesso) };
+  }).filter(function (m) { return m.dia && m.dia <= emSete; })
+    .sort(function (a, b) { return a.dia < b.dia ? -1 : 1; });
+
+  if (!novidades.length && !prazos.length) return; // nada a dizer: não manda e-mail
+
+  var esc = function (s) { return String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); };
+  var br = function (iso) { var p = String(iso).slice(0, 10).split("-"); return p.length === 3 ? p[2] + "/" + p[1] + "/" + p[0] : iso; };
+  var html = "<div style='font-family:sans-serif;font-size:14px;color:#334155'>";
+  html += "<h2 style='color:#1e293b'>Resumo do dia " + br(hoje) + "</h2>";
+  if (prazos.length) {
+    html += "<h3>Prazos e audiências até " + br(emSete) + "</h3><ul>";
+    prazos.forEach(function (m) {
+      var atrasado = m.dia < hoje;
+      html += "<li" + (atrasado ? " style='color:#b91c1c'" : "") + "><b>" + br(m.dia) + (atrasado ? " (ATRASADO)" : "") + "</b> · " + esc(m.proc) + " · " + esc(m.texto) + "</li>";
+    });
+    html += "</ul>";
+  }
+  if (novidades.length) {
+    html += "<h3>Movimentações novas do CNJ (" + novidades.length + ")</h3><ul>";
+    novidades.slice(0, 50).forEach(function (n) {
+      html += "<li>" + (n.relevante ? "<b style='color:#b91c1c'>[" + esc(n.tipo) + "]</b> " : "") + br(n.dataHora) + " · " + esc(nomeProc(n.idProcesso)) + " · " + esc(n.movimento) + "</li>";
+    });
+    html += "</ul>";
+  }
+  html += "<p style='color:#64748b;font-size:12px'>Dados do DataJud (CNJ), que pode ter atraso. Confira sempre as intimações oficiais.</p></div>";
+
+  var para = PropertiesService.getScriptProperties().getProperty("EMAILS_RESUMO") || Session.getEffectiveUser().getEmail();
+  MailApp.sendEmail({ to: para, subject: "Escritório: resumo do dia " + br(hoje), htmlBody: html });
+}
+
+// ---------------------------------------------------------------------
+// 9. INSTALAÇÃO E TESTE (rodar pelo editor)
+// ---------------------------------------------------------------------
+function instalarRotinas() {
+  var nomes = ["rotinaMovimentacoesCNJ", "enviarResumoDiario"];
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (nomes.indexOf(t.getHandlerFunction()) !== -1) ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger("rotinaMovimentacoesCNJ").timeBased().everyHours(2).create();
+  ScriptApp.newTrigger("enviarResumoDiario").timeBased().atHour(7).everyDays(1).inTimezone("America/Sao_Paulo").create();
+  cnjAba_(CNJ_ABA_ANDAMENTOS, CNJ_CABECALHO_ANDAMENTOS);
+  cnjAba_(CNJ_ABA_CONTROLE, CNJ_CABECALHO_CONTROLE);
+  Logger.log("Pronto! Consulta automática a cada 2 horas e e-mail de resumo todo dia às 7h.");
+}
+
+function testarConexoes() {
+  // DataJud: uma busca qualquer no TJSP, só para ver se a chave e a conexão funcionam
+  try {
+    var r = UrlFetchApp.fetch(CNJ_URL + "/api_publica_tjsp/_search", {
+      method: "post", contentType: "application/json",
+      headers: { Authorization: "APIKey " + cnjChaveApi_() },
+      payload: JSON.stringify({ size: 1, query: { match_all: {} } }),
+      muteHttpExceptions: true
+    });
+    var s = r.getResponseCode();
+    Logger.log("DataJud: " + (s === 200 ? "OK, conexão funcionando." :
+      (s === 401 || s === 403) ? "a chave foi recusada (HTTP " + s + "). Pegue a chave nova na wiki do DataJud." :
+      "respondeu HTTP " + s + ". Tente de novo em alguns minutos."));
+  } catch (e) {
+    Logger.log("DataJud: não conectou (" + e.message + ").");
+  }
+  // DJEN (intimações do Diário Eletrônico): testa se o Google consegue acessar daqui de fora do Brasil
+  try {
+    var hoje = Utilities.formatDate(new Date(), "America/Sao_Paulo", "yyyy-MM-dd");
+    var r2 = UrlFetchApp.fetch("https://comunicaapi.pje.jus.br/api/v1/comunicacao?siglaTribunal=TJSP&dataDisponibilizacaoInicio=" + hoje +
+      "&dataDisponibilizacaoFim=" + hoje + "&pagina=1&itensPorPagina=1", { muteHttpExceptions: true, headers: { Accept: "application/json" } });
+    var s2 = r2.getResponseCode();
+    Logger.log("DJEN: " + (s2 === 200 ? "OK, conexão funcionando (dá para fazer a etapa 3)." :
+      "respondeu HTTP " + s2 + ". Provavelmente bloqueia acessos de fora do Brasil."));
+  } catch (e) {
+    Logger.log("DJEN: não conectou (" + e.message + "). Provavelmente bloqueia acessos de fora do Brasil.");
+  }
+  // Número CNJ: autoteste da conferência do dígito verificador
+  var t = cnjLerNumero("0000001-39.2024.8.26.0100");
+  Logger.log("Conferência do número CNJ: " + (t.erro ? "ERRO " + t.erro : "OK (" + t.formatado + " -> " + t.tribunal + ")"));
+}

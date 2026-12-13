@@ -237,6 +237,9 @@
 <div id="tela_inicio" class="tela" style="display: block;">
   <h2 style="color: #1e293b; border-bottom: 2px solid #e2e8f0; padding-bottom: 10px; margin-bottom: 20px;">Painel de Controle</h2>
 
+  <!-- Novidades dos processos vindas do CNJ (preenchido pelo PainelCNJ.html) -->
+  <div id="cnj_painel_novidades"></div>
+
   <h3 style="color: #475569; margin-bottom: 10px; font-size: 16px;">Saldos em Conta</h3>
   <div style="display: flex; gap: 15px; margin-bottom: 25px;">
     <div style="flex: 1; background: #f8fafc; padding: 15px; border-radius: 8px; border: 1px solid #cbd5e1; box-shadow: 0 2px 4px rgba(0,0,0,0.05);">
@@ -514,6 +517,9 @@
               <tr><td colspan="3" style="text-align:center; font-style:italic;">Nenhuma movimentação registrada.</td></tr>
             </tbody>
           </table>
+
+          <!-- Movimentações do CNJ deste processo (preenchido pelo PainelCNJ.html) -->
+          <div id="cnj_andamentos_processo" style="display: none;"></div>
         </div>
 
         <div id="secao_financeiro_processo" style="margin-top: 30px; background: white; padding: 20px; border-radius: 8px; border: 1px solid #e2e8f0; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
@@ -1241,6 +1247,7 @@ function abrirTela(n) {
   // Se abrir o Dashboard, atualiza os dados dos painéis coloridos
   if (n === 'inicio') {
     if (typeof atualizarDashboard === 'function') atualizarDashboard();
+    if (typeof cnjCarregarNovidades === 'function') cnjCarregarNovidades();
   }
   
   // Se abrir o Financeiro, força o submenu padrão "Conta Corrente"
@@ -2165,6 +2172,12 @@ function salvarProcessoFront() {
   };
   
   if(clientesProcArray.length === 0) return alert("Ao menos um Cliente é obrigatório!");
+
+  // Confere o dígito verificador do número CNJ (ver PainelCNJ.html)
+  if (typeof cnjValidarAntesDeSalvar === "function") {
+    if (!cnjValidarAntesDeSalvar()) return;
+    d.numero = document.getElementById("numero").value;
+  }
   
   const btn = document.getElementById("btn_salvar_processo");
   if (btn) {
@@ -2735,6 +2748,7 @@ function preencherFormularioProcesso(p) {
   
   document.getElementById("bloco_movimentacoes").style.display = "block";
   carregarHistoricoProcesso(p.id);
+  if (typeof cnjCarregarProcesso === "function") cnjCarregarProcesso(p);
 
   const termoFinanceiro = p.numero ? p.numero : p.cliente;
   carregarFinanceiroDoProcesso(termoFinanceiro);
@@ -2772,6 +2786,7 @@ function limparFormularioProcessos() {
   document.getElementById("proc_id").value = "";
   document.getElementById("lbl_editando_proc").style.display = "none";
   document.getElementById("bloco_movimentacoes").style.display = "none";
+  if (typeof cnjEsconderProcesso === "function") cnjEsconderProcesso();
   document.getElementById("btn_salvar_processo").innerText = "Salvar Novo Processo";
   document.querySelectorAll("#tela_processos select").forEach(s => s.selectedIndex = 0);
   document.getElementById("bloco_status_processo").style.display = "none";
@@ -4279,5 +4294,7 @@ function alternarModoArquivamento() {
   </div>
 </div>
 
+<!-- Busca automática de movimentações do CNJ (arquivo PainelCNJ.html no Apps Script) -->
+<?!= include('PainelCNJ'); ?>
 </body>
 </html>

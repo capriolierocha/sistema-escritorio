@@ -1,0 +1,214 @@
+<!-- =====================================================================
+     PAINEL DE MOVIMENTAÇÕES DO CNJ (DataJud)
+     Este arquivo é incluído no fim do index.html com: include('PainelCNJ')
+     Ele preenche dois espaços do index.html:
+       #cnj_painel_novidades      -> quadro "Novidades dos processos" no Painel de controle
+       #cnj_andamentos_processo   -> lista de movimentações do CNJ na tela do processo
+     ===================================================================== -->
+<style>
+  .cnj-caixa { background: #fff; padding: 15px; border-radius: 8px; border: 1px solid #bfdbfe; margin-bottom: 25px; }
+  .cnj-topo { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; padding-bottom: 6px; border-bottom: 2px solid #dbeafe; }
+  .cnj-titulo { font-size: 13px; color: #1e3a8a; font-weight: bold; }
+  .cnj-lista { max-height: 320px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 5px; }
+  .cnj-item { border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; font-size: 13px; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
+  .cnj-item.relevante { border-left: 4px solid #dc2626; background: #fef2f2; }
+  .cnj-item.visto { opacity: 0.65; }
+  .cnj-etiqueta { background: #dc2626; color: #fff; font-size: 11px; padding: 2px 6px; border-radius: 4px; font-weight: bold; margin-right: 6px; }
+  .cnj-sub { color: #64748b; font-size: 12px; }
+  .cnj-botoes { display: flex; gap: 6px; flex-shrink: 0; }
+  .cnj-botoes button, .cnj-btn { padding: 5px 10px; font-size: 11px; border-radius: 4px; white-space: nowrap; }
+  .cnj-btn-cinza { background: #e2e8f0 !important; color: #334155 !important; }
+  .cnj-aviso { font-size: 12px; color: #64748b; text-align: center; padding: 10px; }
+</style>
+
+<script>
+// ---------- utilidades ----------
+function cnjEsc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+function cnjDataBR(dh) {
+  const s = String(dh || "");
+  const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?: (\d{2}:\d{2}))?/);
+  if (!m) return s;
+  return `${m[3]}/${m[2]}/${m[1]}` + (m[4] && m[4] !== "00:00" ? ` ${m[4]}` : "");
+}
+function cnjNomeProcesso(id) {
+  const p = (typeof processos !== "undefined" ? processos : []).find(x => String(x.id).replace("'", "").trim() === String(id));
+  return p ? `${p.numero || "[" + id + "]"} · ${p.cliente || ""}` : `[${id}]`;
+}
+
+// ---------- conferência do número CNJ (dígito verificador) ----------
+function cnjConferirNumero(entrada) {
+  const d = String(entrada || "").replace(/\D/g, "");
+  if (d.length !== 20) return { erro: "O número precisa ter 20 dígitos (formato 0000000-00.0000.0.00.0000)." };
+  const base = d.slice(0, 7) + d.slice(9, 13) + d.slice(13, 14) + d.slice(14, 16) + d.slice(16, 20) + "00";
+  let resto = 0;
+  for (const ch of base) resto = (resto * 10 + Number(ch)) % 97;
+  const dv = String(98 - resto).padStart(2, "0");
+  if (dv !== d.slice(7, 9)) return { erro: "O dígito verificador não confere. Confira se o número foi digitado certo." };
+  return { formatado: `${d.slice(0, 7)}-${d.slice(7, 9)}.${d.slice(9, 13)}.${d.slice(13, 14)}.${d.slice(14, 16)}.${d.slice(16, 20)}` };
+}
+
+// Chamado pelo salvarProcessoFront antes de gravar. Devolve false se a pessoa desistir.
+function cnjValidarAntesDeSalvar() {
+  const campo = document.getElementById("numero");
+  if (!campo || !campo.value.trim()) return true; // sem número: segue como antes
+  const r = cnjConferirNumero(campo.value);
+  if (r.erro) {
+    return confirm("⚠️ Atenção: " + r.erro + "\n\nSem um número válido, a busca automática de movimentações não funciona para este processo.\n\nSalvar mesmo assim?");
+  }
+  campo.value = r.formatado; // padroniza a pontuação
+  return true;
+}
+
+// ---------- Painel de controle: Novidades ----------
+let cnjNovidades = [];
+
+function cnjCarregarNovidades() {
+  const alvo = document.getElementById("cnj_painel_novidades");
+  if (!alvo) return;
+  google.script.run
+    .withSuccessHandler(lista => { cnjNovidades = lista || []; cnjDesenharNovidades(); })
+    .withFailureHandler(e => { alvo.innerHTML = `<div class="cnj-caixa"><div class="cnj-aviso">Não foi possível carregar as novidades do CNJ: ${cnjEsc(e.message)}</div></div>`; })
+    .getNovidadesCNJ();
+}
+
+function cnjDesenharNovidades() {
+  const alvo = document.getElementById("cnj_painel_novidades");
+  if (!alvo) return;
+  const relevantes = cnjNovidades.filter(n => n.relevante).length;
+  let itens = cnjNovidades.map(n => `
+    <div class="cnj-item ${n.relevante ? "relevante" : ""}">
+      <div>
+        ${n.relevante ? `<span class="cnj-etiqueta">${cnjEsc(n.tipo)}</span>` : ""}<b>${cnjEsc(n.movimento)}</b>
+        ${n.complementos ? `<span class="cnj-sub"> · ${cnjEsc(n.complementos)}</span>` : ""}
+        <div class="cnj-sub">${cnjDataBR(n.dataHora)} · <a href="#" onclick="clicarProcessoDashboard('${cnjEsc(n.idProcesso)}'); return false;">${cnjEsc(cnjNomeProcesso(n.idProcesso))}</a>${n.orgao ? " · " + cnjEsc(n.orgao) : ""}</div>
+      </div>
+      <div class="cnj-botoes">
+        <button onclick="cnjCriarPrazo('${cnjEsc(n.idProcesso)}', '${cnjEsc(n.chave)}')" title="Abre o processo com o formulário de prazo preenchido">+ Prazo</button>
+        <button class="cnj-btn-cinza" onclick="cnjMarcarVisto('${cnjEsc(n.chave)}')">Já vi</button>
+      </div>
+    </div>`).join("");
+  if (!itens) itens = `<div class="cnj-aviso">Nenhuma movimentação nova. 🎉</div>`;
+  alvo.innerHTML = `
+    <div class="cnj-caixa">
+      <div class="cnj-topo">
+        <span class="cnj-titulo">📡 NOVIDADES DOS PROCESSOS (CNJ) · ${cnjNovidades.length} nova(s)${relevantes ? `, <span style="color:#dc2626">${relevantes} importante(s)</span>` : ""}</span>
+        ${cnjNovidades.length ? `<button class="cnj-btn cnj-btn-cinza" onclick="cnjMarcarTodos('')">Marcar todas como vistas</button>` : ""}
+      </div>
+      <div class="cnj-lista">${itens}</div>
+      <div class="cnj-sub" style="margin-top:8px;">Fonte: DataJud (CNJ). Pode ter alguns dias de atraso e não mostra processos em segredo de justiça. Confira sempre as intimações oficiais.</div>
+    </div>`;
+}
+
+function cnjMarcarVisto(chave) {
+  cnjNovidades = cnjNovidades.filter(n => n.chave !== chave);
+  cnjDesenharNovidades();
+  google.script.run.withSuccessHandler(() => {
+    const idAberto = document.getElementById("proc_id") ? document.getElementById("proc_id").value : "";
+    if (idAberto) cnjCarregarAndamentosProcesso(idAberto);
+  }).marcarAndamentoCNJVisto(chave);
+}
+
+function cnjMarcarTodos(idProcesso) {
+  if (!confirm(idProcesso ? "Marcar todas as movimentações deste processo como vistas?" : "Marcar TODAS as novidades como vistas?")) return;
+  google.script.run.withSuccessHandler(() => {
+    cnjCarregarNovidades();
+    if (idProcesso) cnjCarregarAndamentosProcesso(idProcesso);
+  }).marcarTodosCNJVistos(idProcesso || "");
+}
+
+// Abre o processo e deixa o formulário de prazo preenchido com a movimentação
+function cnjCriarPrazo(idProcesso, chave) {
+  const n = cnjNovidades.find(x => x.chave === chave) || cnjAndamentosAbertos.find(x => x.chave === chave);
+  clicarProcessoDashboard(idProcesso);
+  if (!n) return;
+  setTimeout(() => {
+    const tipo = document.getElementById("mov_tipo");
+    if (tipo) { tipo.value = "prazo"; if (typeof alternarCamposMovimentacao === "function") alternarCamposMovimentacao(); }
+    const data = document.getElementById("mov_data");
+    if (data) data.value = String(n.dataHora).slice(0, 10);
+    const anot = document.getElementById("mov_anotacao");
+    if (anot) anot.value = `${n.movimento}${n.complementos ? " (" + n.complementos + ")" : ""} [CNJ ${cnjDataBR(n.dataHora)}]`;
+    const prazo = document.getElementById("mov_prazo");
+    if (prazo) { prazo.scrollIntoView({ behavior: "smooth", block: "center" }); prazo.focus(); }
+  }, 400);
+}
+
+// ---------- Tela do processo: movimentações do CNJ ----------
+let cnjAndamentosAbertos = [];
+
+function cnjCarregarProcesso(p) {
+  const alvo = document.getElementById("cnj_andamentos_processo");
+  if (!alvo) return;
+  alvo.style.display = "block";
+  cnjCarregarAndamentosProcesso(String(p.id).replace("'", "").trim());
+}
+
+function cnjEsconderProcesso() {
+  const alvo = document.getElementById("cnj_andamentos_processo");
+  if (alvo) { alvo.style.display = "none"; alvo.innerHTML = ""; }
+  cnjAndamentosAbertos = [];
+}
+
+function cnjCarregarAndamentosProcesso(idProcesso) {
+  const alvo = document.getElementById("cnj_andamentos_processo");
+  if (!alvo) return;
+  alvo.innerHTML = `<div class="cnj-caixa"><div class="cnj-aviso">Carregando movimentações do CNJ...</div></div>`;
+  google.script.run
+    .withSuccessHandler(r => cnjDesenharAndamentosProcesso(idProcesso, r))
+    .withFailureHandler(e => { alvo.innerHTML = `<div class="cnj-caixa"><div class="cnj-aviso">Erro: ${cnjEsc(e.message)}</div></div>`; })
+    .getAndamentosCNJ(idProcesso);
+}
+
+function cnjDesenharAndamentosProcesso(idProcesso, r) {
+  const alvo = document.getElementById("cnj_andamentos_processo");
+  if (!alvo || document.getElementById("proc_id").value.replace("'", "").trim() !== idProcesso) return; // trocou de processo
+  cnjAndamentosAbertos = r.andamentos || [];
+  const naoVistos = cnjAndamentosAbertos.filter(a => !a.visto).length;
+  const situacao = r.situacao
+    ? `Última consulta: ${cnjDataBR(r.situacao.ultima)} · ${cnjEsc(r.situacao.resultado)}`
+    : "Ainda não consultado no CNJ.";
+  let linhas = cnjAndamentosAbertos.map(a => `
+    <div class="cnj-item ${a.relevante ? "relevante" : ""} ${a.visto ? "visto" : ""}">
+      <div>
+        ${a.relevante ? `<span class="cnj-etiqueta">${cnjEsc(a.tipo)}</span>` : ""}${a.visto ? "" : "🆕 "}<b>${cnjEsc(a.movimento)}</b>
+        ${a.complementos ? `<span class="cnj-sub"> · ${cnjEsc(a.complementos)}</span>` : ""}
+        <div class="cnj-sub">${cnjDataBR(a.dataHora)}${a.grau ? " · " + cnjEsc(a.grau) : ""}${a.orgao ? " · " + cnjEsc(a.orgao) : ""}</div>
+      </div>
+      <div class="cnj-botoes">
+        <button onclick="cnjCriarPrazo('${cnjEsc(idProcesso)}', '${cnjEsc(a.chave)}')">+ Prazo</button>
+        ${a.visto ? "" : `<button class="cnj-btn-cinza" onclick="cnjMarcarVisto('${cnjEsc(a.chave)}')">Já vi</button>`}
+      </div>
+    </div>`).join("");
+  if (!linhas) linhas = `<div class="cnj-aviso">Nenhuma movimentação do CNJ gravada para este processo ainda. Clique em "Atualizar agora".</div>`;
+  alvo.innerHTML = `
+    <div class="cnj-caixa" style="margin-top: 25px;">
+      <div class="cnj-topo">
+        <span class="cnj-titulo">📡 MOVIMENTAÇÕES DO CNJ (DataJud)${naoVistos ? ` · ${naoVistos} nova(s)` : ""}</span>
+        <span class="cnj-botoes">
+          ${naoVistos ? `<button class="cnj-btn cnj-btn-cinza" onclick="cnjMarcarTodos('${cnjEsc(idProcesso)}')">Marcar todas como vistas</button>` : ""}
+          <button class="cnj-btn" id="cnj_btn_atualizar" onclick="cnjAtualizarAgora('${cnjEsc(idProcesso)}')">🔄 Atualizar agora</button>
+        </span>
+      </div>
+      <div class="cnj-sub" style="margin-bottom:8px;">${situacao}</div>
+      <div class="cnj-lista">${linhas}</div>
+    </div>`;
+}
+
+function cnjAtualizarAgora(idProcesso) {
+  const btn = document.getElementById("cnj_btn_atualizar");
+  if (btn) { btn.disabled = true; btn.innerText = "Consultando o CNJ..."; }
+  google.script.run
+    .withSuccessHandler(r => {
+      if (!r.ok) alert("⚠️ " + r.erro);
+      else if (r.encontrado === false) alert("O processo não foi encontrado no DataJud. Pode ser segredo de justiça ou o tribunal ainda não enviou os dados.");
+      cnjCarregarAndamentosProcesso(idProcesso);
+      cnjCarregarNovidades();
+    })
+    .withFailureHandler(e => { alert("Erro: " + e.message); cnjCarregarAndamentosProcesso(idProcesso); })
+    .atualizarProcessoCNJAgora(idProcesso);
+}
+
+window.addEventListener("DOMContentLoaded", cnjCarregarNovidades);
+</script>

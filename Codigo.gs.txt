@@ -6,6 +6,11 @@ function doGet() {
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
 }
 
+// Junta outro arquivo HTML do projeto dentro da página (usado pelo PainelCNJ.html)
+function include(nomeArquivo) {
+  return HtmlService.createHtmlOutputFromFile(nomeArquivo).getContent();
+}
+
 function onOpen() {
   SpreadsheetApp.getUi().createMenu("Escritório").addItem("Abrir Sistema", "abrirPainel").addToUi();
 }
@@ -732,68 +737,6 @@ function gerarDocumentoPessoa(idModelo, nomeCliente, local, data, servicos, valo
     // Trata de forma robusta e exata tanto {{PARCELAS}} quanto a variação {PARCELAS}} enviada
     body.replaceText("\\{\\{PARCELAS\\}\\}", parcelas || "");
     body.replaceText("\\{PARCELAS\\}\\}", parcelas || "");
-    
-    docCopia.saveAndClose();
-    
-    return {
-      sucesso: true,
-      url: copia.getUrl()
-    };
-  } catch (e) {
-    return {
-      sucesso: false,
-      erro: e.message
-    };
-  }
-}
-
-function gerarDocumentoPessoa(idModelo, nomeCliente, local, data) {
-  try {
-    var qualificacaoCompleta = nomeCliente;
-    
-    // 1. DETECÇÃO BLINDADA: Tenta usar a função nativa se ela se chamar 'qualificacao' ou 'getQualificacao'
-    if (typeof qualificacao === "function") {
-      qualificacaoCompleta = qualificacao(nomeCliente);
-    } else if (typeof getQualificacao === "function") {
-      qualificacaoCompleta = getQualificacao(nomeCliente);
-    } else {
-      // Fallback seguro: Caso o nome seja outro, faz a leitura direta e idêntica dos seus dados
-      var aba = SpreadsheetApp.openById(ID_PLANILHA).getSheetByName("PESSOAS");
-      var dados = aba.getDataRange().getValues();
-      for (var i = 1; i < dados.length; i++) {
-        if (dados[i][1] === nomeCliente) {
-          var d = dados[i];
-          var insc = d[14] === "F" ? "inscrita" : "inscrito";
-          var res = d[14] === "F" ? "residente e domiciliada" : "residente e domiciliado";
-          if (d[2] === "PJ") {
-            qualificacaoCompleta = d[1] + ", CNPJ " + d[3] + ", sede em " + d[9] + ", " + d[10] + "/" + d[11];
-          } else {
-            qualificacaoCompleta = d[1] + ", " + d[6] + ", " + d[7] + ", " + d[8] + ", " + insc + " no CPF " + d[3] + ", " + res + " em " + d[9] + ", " + d[10] + "/" + d[11] + ", telefone " + d[12] + ", email " + d[13] + ".";
-          }
-          break;
-        }
-      }
-    }
-    
-    // 2. BUSCA DA PASTA DE DESTINO (03_Petições_Geradas)
-    var buscaPastas = DriveApp.getFoldersByName("03_Petições_Geradas");
-    // Se encontrar a pasta, usa ela. Se não encontrar (por erro de digitação, etc), salva na raiz do Drive por segurança.
-    var pastaDestino = buscaPastas.hasNext() ? buscaPastas.next() : DriveApp.getRootFolder();
-    
-    // 3. PROCESSAMENTO DO ARQUIVO: Puxa o modelo do Google Drive
-    var arquivoModelo = DriveApp.getFileById(idModelo);
-    var nomeNovoDoc = arquivoModelo.getName() + " - " + nomeCliente;
-    
-    // CORREÇÃO: Cria a cópia diretamente dentro da pasta de destino desejada
-    var copia = arquivoModelo.makeCopy(nomeNovoDoc, pastaDestino);
-    var docCopia = DocumentApp.openById(copia.getId());
-    var body = docCopia.getBody();
-    
-    // Executa a substituição das 4 tags exatas nas quais o modelo foi preparado
-    body.replaceText("\\{\\{NOME\\}\\}", nomeCliente);
-    body.replaceText("\\{\\{QUALIFICACAO_CLIENTE\\}\\}", qualificacaoCompleta);
-    body.replaceText("\\{\\{local\\}\\}", local);
-    body.replaceText("\\{\\{data\\}\\}", data);
     
     docCopia.saveAndClose();
     

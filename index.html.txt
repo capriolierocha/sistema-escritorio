@@ -68,13 +68,13 @@
     .btn-cancelar:hover { background-color: #475569; }
     
     /* Listas de Busca Inteligente com espaçamento e mãozinha */
-    #lista_proc_pet div, #lista_pecas div, #lista_pessoa_fin div, #lista_proc_fin div, #lista_clientes_proc div, #lista_reus_proc div, #lista_pessoas_doc div {
+    #lista_proc_pet div, #lista_pecas div, #lista_pessoa_fin div, #fp_lista_pessoa div, #lista_proc_fin div, #lista_clientes_proc div, #lista_reus_proc div, #lista_pessoas_doc div {
       padding: 12px 10px; 
       cursor: pointer !important; 
       border-bottom: 1px solid #f1f5f9;
       background-color: white;
     }
-    #lista_proc_pet div:hover, #lista_pecas div:hover, #lista_pessoa_fin div:hover, #lista_proc_fin div:hover, #lista_clientes_proc div:hover, #lista_reus_proc div:hover, #lista_pessoas_doc div:hover {
+    #lista_proc_pet div:hover, #lista_pecas div:hover, #lista_pessoa_fin div:hover, #fp_lista_pessoa div:hover, #lista_proc_fin div:hover, #lista_clientes_proc div:hover, #lista_reus_proc div:hover, #lista_pessoas_doc div:hover {
       background-color: #f1f5f9;
     }
     
@@ -523,9 +523,67 @@
         </div>
 
         <div id="secao_financeiro_processo" style="margin-top: 30px; background: white; padding: 20px; border-radius: 8px; border: 1px solid #e2e8f0; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
-          <h3 style="color: #1e293b; margin-bottom: 15px; display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600;">
-            💵 Financeiro do Processo
-          </h3>
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 15px;">
+            <h3 style="color: #1e293b; margin: 0; display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 600;">
+              💵 Financeiro do Processo
+            </h3>
+            <button type="button" id="btn_novo_fin_proc" onclick="abrirLancamentoDoProcesso()">+ Novo Lançamento</button>
+          </div>
+
+          <div id="msg_fin_proc" class="msg-sucesso"></div>
+
+          <!-- NOVO LANÇAMENTO JÁ VINCULADO AO PROCESSO ABERTO -->
+          <div id="form_fin_proc" style="display: none; background: #f8fafc; padding: 15px; border-radius: 6px; border: 1px solid #cbd5e1; margin-bottom: 15px;">
+            <div style="margin-bottom: 12px; font-size: 13px; color: #475569;">Vinculado ao processo: <strong id="fp_processo"></strong></div>
+
+            <div style="display: flex; gap: 20px; margin-bottom: 12px;">
+              <label style="cursor: pointer;"><input type="radio" name="fp_tipo" value="Receita" checked onclick="atualizarCategoriasFinProc()" style="width: auto; margin: 0 4px 0 0;">Receita</label>
+              <label style="cursor: pointer;"><input type="radio" name="fp_tipo" value="Despesa" onclick="atualizarCategoriasFinProc()" style="width: auto; margin: 0 4px 0 0;">Despesa</label>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; align-items: start;">
+              <div style="grid-column: span 2; position: relative;">
+                <label for="fp_busca_pessoa" style="font-weight: bold; color: #475569;">Cliente / Fornecedor</label>
+                <input id="fp_busca_pessoa" placeholder="Buscar outra pessoa..." onkeyup="filtrarPessoasFinProc()" autocomplete="off">
+                <div id="fp_lista_pessoa" class="lista-busca" style="position: absolute; width: 100%; z-index: 100; max-height: 220px; overflow-y: auto; box-shadow: 0 4px 6px rgba(0,0,0,0.1);"></div>
+                <div id="fp_pessoa" class="selecionado" style="display: none;"></div>
+                <div id="fp_atalhos_pessoa" style="display: flex; flex-wrap: wrap; gap: 5px;"></div>
+              </div>
+              <div style="grid-column: span 2;">
+                <label for="fp_categoria" style="font-weight: bold; color: #475569;">Categoria</label>
+                <select id="fp_categoria" onchange="atualizarAvisoCustasFinProc()"><option value="">Categoria...</option></select>
+              </div>
+              <div style="grid-column: span 2;">
+                <label for="fp_vencimento" style="font-weight: bold; color: #475569;">Vencimento</label>
+                <input type="date" id="fp_vencimento">
+              </div>
+              <div style="grid-column: span 2;">
+                <label for="fp_valor" style="font-weight: bold; color: #475569;">Valor Total (R$)</label>
+                <input id="fp_valor" type="number" step="0.01" min="0" placeholder="Valor Total R$">
+              </div>
+              <div style="grid-column: span 2;">
+                <label for="fp_parcelas" style="font-weight: bold; color: #475569;">Parcelamento</label>
+                <select id="fp_parcelas"></select>
+              </div>
+              <div style="grid-column: span 2;">
+                <label for="fp_recorrencia" style="font-weight: bold; color: #475569;">Recorrência (Meses)</label>
+                <input type="number" id="fp_recorrencia" min="1" value="1">
+              </div>
+              <div style="grid-column: span 6;">
+                <label for="fp_descricao" style="font-weight: bold; color: #475569;">Descrição / Histórico</label>
+                <input id="fp_descricao" placeholder="Digitar texto">
+              </div>
+            </div>
+
+            <div id="fp_aviso_custas" style="display: none; margin-top: 10px; padding: 10px; background: #fef3c7; color: #92400e; border-radius: 5px; font-size: 13px;">
+              ℹ️ Despesa de Custas: o sistema também cria automaticamente a Receita "Reembolso de custas" no mesmo valor.
+            </div>
+
+            <div style="margin-top: 15px; display: flex; gap: 10px;">
+              <button type="button" id="btn_salvar_fin_proc" onclick="salvarLancamentoDoProcesso()">Salvar Lançamento</button>
+              <button type="button" onclick="fecharLancamentoDoProcesso()" style="background: #64748b;">Cancelar</button>
+            </div>
+          </div>
           
           <div style="overflow-x: auto;">
             <table class="tabela-sistema" style="width: 100%; border-collapse: collapse; min-width: 600px;">
@@ -2750,8 +2808,9 @@ function preencherFormularioProcesso(p) {
   carregarHistoricoProcesso(p.id);
   if (typeof cnjCarregarProcesso === "function") cnjCarregarProcesso(p);
 
-  const termoFinanceiro = p.numero ? p.numero : p.cliente;
-  carregarFinanceiroDoProcesso(termoFinanceiro);
+  fecharLancamentoDoProcesso();
+  document.getElementById("msg_fin_proc").style.display = "none";
+  carregarFinanceiroDoProcesso(termoFinanceiroDoProcesso(p));
 
   // Controle Visual de Status e Localizador
   const statusProc = p.status || "Ativo";
@@ -2786,6 +2845,7 @@ function limparFormularioProcessos() {
   document.getElementById("proc_id").value = "";
   document.getElementById("lbl_editando_proc").style.display = "none";
   document.getElementById("bloco_movimentacoes").style.display = "none";
+  fecharLancamentoDoProcesso();
   if (typeof cnjEsconderProcesso === "function") cnjEsconderProcesso();
   document.getElementById("btn_salvar_processo").innerText = "Salvar Novo Processo";
   document.querySelectorAll("#tela_processos select").forEach(s => s.selectedIndex = 0);
@@ -3482,19 +3542,153 @@ function atualizarDadosFinanceirosSilencioso() {
     // 1. Atualiza a matriz global com as receitas/despesas novas salvas
     dadosFinanceiros = dados; 
     
-    // 2. Procura na tela a caixinha que você me mostrou que guarda o ID do processo
-    const campoIdProcesso = document.getElementById("proc_id"); 
-    const idProc = campoIdProcesso ? campoIdProcesso.value : "";
-    
-    // 3. Se você estiver com um processo selecionado na tela de movimentação
-    if (idProc !== "") {
-      
-      // Envia o ID do processo para o redesenho imediato do bloco financeiro
-      carregarFinanceiroDoProcesso(idProc); 
-      
-    }
+    // 2. Se houver um processo aberto na tela, redesenha o bloco financeiro dele
+    const p = processoAbertoNaTela();
+    if (p) carregarFinanceiroDoProcesso(termoFinanceiroDoProcesso(p));
     
   }).getFinanceiroData(); 
+}
+
+// ====================================
+// NOVO LANÇAMENTO A PARTIR DO PROCESSO
+// ====================================
+let pessoaFinProcSel = "";
+
+function processoAbertoNaTela() {
+  const id = document.getElementById("proc_id").value;
+  return id ? processos.find(p => String(p.id) === String(id)) : null;
+}
+
+// Texto usado para localizar os lançamentos do processo na aba FINANCEIRO
+function termoFinanceiroDoProcesso(p) {
+  return p.numero ? p.numero : p.cliente;
+}
+
+function abrirLancamentoDoProcesso() {
+  const p = processoAbertoNaTela();
+  if (!p) return alert("⚠️ Abra um processo antes de criar o lançamento.");
+
+  document.getElementById("msg_fin_proc").style.display = "none";
+  document.getElementById("fp_processo").innerText = textoVinculoDoProcesso(p);
+  document.querySelector('input[name="fp_tipo"][value="Receita"]').checked = true;
+  document.getElementById("fp_parcelas").innerHTML = document.getElementById("f_parcelas").innerHTML;
+  document.getElementById("fp_parcelas").value = "1";
+  document.getElementById("fp_recorrencia").value = "1";
+  ["fp_busca_pessoa", "fp_vencimento", "fp_valor", "fp_descricao"].forEach(id => document.getElementById(id).value = "");
+  document.getElementById("fp_lista_pessoa").innerHTML = "";
+  atualizarCategoriasFinProc();
+
+  // Já sugere o cliente do processo. Com mais de um cliente, mostra um atalho para cada
+  const clientes = (p.cliente || "").split(";").map(n => n.trim()).filter(n => n);
+  selPessoaFinProc(clientes[0] || "");
+  const atalhos = document.getElementById("fp_atalhos_pessoa");
+  atalhos.innerHTML = "";
+  if (clientes.length > 1) {
+    clientes.forEach(nome => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.innerText = nome;
+      btn.style.cssText = "background: #cbd5e1; color: #334155; padding: 4px 8px; font-size: 12px;";
+      btn.onclick = () => selPessoaFinProc(nome);
+      atalhos.appendChild(btn);
+    });
+  }
+
+  document.getElementById("form_fin_proc").style.display = "block";
+  document.getElementById("btn_novo_fin_proc").style.display = "none";
+}
+
+function fecharLancamentoDoProcesso() {
+  document.getElementById("form_fin_proc").style.display = "none";
+  document.getElementById("btn_novo_fin_proc").style.display = "";
+}
+
+// Mesmo formato gravado pela tela do Financeiro: "número - cliente"
+function textoVinculoDoProcesso(p) {
+  return p.numero ? `${p.numero} - ${p.cliente}` : p.cliente;
+}
+
+function atualizarCategoriasFinProc() {
+  const tipo = document.querySelector('input[name="fp_tipo"]:checked').value;
+  const lista = tabelas[tipo === "Despesa" ? "Tipo_Despesa" : "Tipo_Receita"] || [];
+  document.getElementById("fp_categoria").innerHTML = '<option value="">Categoria...</option>' + lista.map(i => `<option value="${i}">${i}</option>`).join("");
+  atualizarAvisoCustasFinProc();
+}
+
+function atualizarAvisoCustasFinProc() {
+  const tipo = document.querySelector('input[name="fp_tipo"]:checked').value;
+  const custas = tipo === "Despesa" && document.getElementById("fp_categoria").value === "Custas";
+  document.getElementById("fp_aviso_custas").style.display = custas ? "block" : "none";
+}
+
+function filtrarPessoasFinProc() {
+  const t = removerAcentos(document.getElementById("fp_busca_pessoa").value.toLowerCase());
+  const l = document.getElementById("fp_lista_pessoa");
+  l.innerHTML = "";
+  if (t.length < 2) return;
+
+  pessoas.filter(p => removerAcentos(p.toLowerCase()).includes(t)).slice(0, 10).forEach(p => {
+    const div = document.createElement("div");
+    div.innerText = p;
+    div.onclick = () => selPessoaFinProc(p);
+    l.appendChild(div);
+  });
+}
+
+function selPessoaFinProc(nome) {
+  pessoaFinProcSel = nome;
+  const el = document.getElementById("fp_pessoa");
+  el.innerText = nome;
+  el.style.display = nome ? "block" : "none";
+  document.getElementById("fp_lista_pessoa").innerHTML = "";
+  document.getElementById("fp_busca_pessoa").value = "";
+}
+
+function salvarLancamentoDoProcesso() {
+  const p = processoAbertoNaTela();
+  if (!p) return alert("⚠️ Abra um processo antes de criar o lançamento.");
+
+  const d = {
+    id: "",
+    data: "",
+    tipo: document.querySelector('input[name="fp_tipo"]:checked').value,
+    vencimento: document.getElementById("fp_vencimento").value,
+    categoria: document.getElementById("fp_categoria").value,
+    clienteFornecedor: pessoaFinProcSel,
+    descricao: document.getElementById("fp_descricao").value,
+    valor: document.getElementById("fp_valor").value,
+    processo: textoVinculoDoProcesso(p),
+    status: "Em aberto",
+    parcelas: parseInt(document.getElementById("fp_parcelas").value) || 1,
+    recorrencia: parseInt(document.getElementById("fp_recorrencia").value) || 1
+  };
+
+  // Mesmas validações da tela do Financeiro
+  if (!(Number(d.valor) > 0) || !d.clienteFornecedor) return alert("⚠️ Preencha Valor e Cliente/Fornecedor!");
+  if ((d.parcelas > 1 || d.recorrencia > 1) && !d.vencimento) return alert("⚠️ Para lançamentos parcelados ou recorrentes, informe a Data do 1º Vencimento!");
+  if (d.parcelas > 1 && d.recorrencia > 1) return alert("⚠️ Escolha apenas Parcelamento OU Repetição mensal, não utilize ambos simultaneamente.");
+
+  // Trava o botão para um clique duplo não gravar duas vezes
+  const btn = document.getElementById("btn_salvar_fin_proc");
+  btn.disabled = true;
+  btn.innerText = "⏳ Salvando...";
+  const liberarBotao = () => { btn.disabled = false; btn.innerText = "Salvar Lançamento"; };
+
+  google.script.run.withSuccessHandler(res => {
+    liberarBotao();
+    if (!res || !res.sucesso) return alert("❌ Erro ao salvar: " + ((res && res.erro) || "Erro desconhecido"));
+
+    // Só fecha o formulário se o usuário ainda estiver no mesmo processo
+    const atual = processoAbertoNaTela();
+    if (atual && String(atual.id) === String(p.id)) {
+      fecharLancamentoDoProcesso();
+      mostrarAviso("msg_fin_proc", "Lançamento salvo com sucesso!");
+    }
+    atualizarDadosFinanceirosSilencioso();
+  }).withFailureHandler(erro => {
+    liberarBotao();
+    alert("❌ Falha de comunicação ao salvar. Confira na lista se o lançamento foi gravado antes de tentar de novo. " + ((erro && erro.message) || ""));
+  }).salvarFinanceiro(d);
 }
 
 // === NOVA FUNÇÃO: EXCLUIR PELO PROCESSO ===
